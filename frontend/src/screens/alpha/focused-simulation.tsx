@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useParams } from '@tanstack/react-router'
-import { RefreshCwIcon } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from '@tanstack/react-router'
+import { MaximizeIcon, RefreshCwIcon } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { auth, simulations } from '@/api/core'
 import type { Scope } from '@/api/types'
@@ -10,7 +10,12 @@ import { neutralizationLabel, splitNeutralizations } from '@/lib/neutralization'
 import { DEFAULT_SCOPE, useScopeOptions } from '@/lib/scope'
 import { useDebounced } from '@/lib/use-debounced'
 import { pool } from '@/screens/pool/api'
-import { checkFigure } from '@/screens/pool/shared'
+import {
+  AlphaActionsMenu,
+  checkFigure,
+  OpenInBrain,
+  SubmitAlphaButton,
+} from '@/screens/pool/shared'
 import { SimulationSettingsFields, testPeriodOf } from '@/screens/research-labs/simulation-settings'
 import type { OperatorScope, VariableDef, VariableInfo } from '@/screens/research-labs/template/api'
 import {
@@ -21,6 +26,7 @@ import {
 import { TemplateBlocks } from '@/screens/research-labs/template/blocks'
 import { TemplateEditor } from '@/screens/research-labs/template/editor'
 import type { OperatorDoc } from '@/screens/research-labs/template/fast-expression'
+import { useTemplateLab } from '@/screens/research-labs/template/state'
 import {
   Badge,
   Button,
@@ -42,6 +48,8 @@ import { type ScopePart, ScopePicker } from '@/ui/scope-picker'
 import { isQuickMode } from './analysis'
 import type { AlphaView, SimulationRow } from './api'
 import { alpha as api } from './api'
+import { CorrelationsPanel } from './panels'
+import { PropertiesPanel } from './properties'
 
 const MODES = [
   { value: 'FULL', label: 'Full' },
@@ -105,6 +113,19 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
   const [draftKey, setDraftKey] = useState<string | null>(null)
   const [savedDraftSignature, setSavedDraftSignature] = useState<string | null>(null)
   const [draftSaveError, setDraftSaveError] = useState<unknown>(null)
+  const [recordPersistenceError, setRecordPersistenceError] = useState<unknown>(null)
+  const initializedAlphaId = useRef<string | null>(null)
+  const recordStorageKey = `alpha-harness-focused-record:${alphaId}`
+  const trackRecord = (id: number | null) => {
+    setRecordId(id)
+    try {
+      if (id === null) localStorage.removeItem(recordStorageKey)
+      else localStorage.setItem(recordStorageKey, String(id))
+      setRecordPersistenceError(null)
+    } catch (error) {
+      setRecordPersistenceError(error)
+    }
+  }
   const updateScope = useCallback(
     (change: Partial<Scope>) => setSettings((current) => ({ ...current, ...change })),
     [],
@@ -153,7 +174,8 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
   })
 
   useEffect(() => {
-    if (!alpha) return
+    if (!alpha || initializedAlphaId.current === alphaId) return
+    initializedAlphaId.current = alphaId
     const key = `alpha-harness-focused-draft:${alphaId}`
     const baseline: SavedDraft = {
       settings: { ...alpha.settings },
@@ -201,9 +223,30 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
     setReserveCore(restored.reserveCore ?? true)
     setSavedDraftSignature(JSON.stringify(restored))
     setDraftSaveError(null)
-    setRecordId(null)
+    let savedRecordId: string | null = null
+    try {
+      savedRecordId = localStorage.getItem(recordStorageKey)
+      setRecordPersistenceError(null)
+    } catch (error) {
+      setRecordPersistenceError(error)
+    }
+    if (savedRecordId !== null) {
+      const parsedRecordId = Number(savedRecordId)
+      if (Number.isSafeInteger(parsedRecordId) && parsedRecordId > 0) {
+        setRecordId(parsedRecordId)
+      } else {
+        setRecordId(null)
+        try {
+          localStorage.removeItem(recordStorageKey)
+        } catch (error) {
+          setRecordPersistenceError(error)
+        }
+      }
+    } else {
+      setRecordId(null)
+    }
     setDraftKey(key)
-  }, [alpha, alphaId])
+  }, [alpha, alphaId, recordStorageKey])
 
   const run = useMutation({
     mutationFn: () =>
@@ -214,7 +257,7 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
         ...(alpha?.type === 'SUPER' ? { selection, combo } : { regular }),
       }),
     onSuccess: (accepted) => {
-      setRecordId(accepted.recordId)
+      trackRecord(accepted.recordId)
       void queryClient.invalidateQueries({ queryKey: ['simulations', 'engine'] })
       toast.success(
         accepted.status === 'SKIPPED'
@@ -296,7 +339,7 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
     setReserveCore(true)
     setSavedDraftSignature(JSON.stringify(baseline))
     setDraftSaveError(null)
-    setRecordId(null)
+    trackRecord(null)
   }
   const saveDraft = () => {
     if (!draftKey) return
@@ -371,6 +414,12 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
       />
       {draftSaveError !== null && (
         <ErrorNotice error={draftSaveError} title="Could not save the focused simulation draft" />
+      )}
+      {recordPersistenceError !== null && (
+        <ErrorNotice
+          error={recordPersistenceError}
+          title="Could not save the focused simulation tracking state"
+        />
       )}
       {changedCount > 0 && (
         <Notice tone="info">
@@ -574,7 +623,7 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  setRecordId(null)
+                  trackRecord(null)
                   run.reset()
                   cancel.reset()
                 }}
@@ -664,6 +713,15 @@ function FocusedSimulation({ alphaId }: { alphaId: string }) {
           </Panel>
         )}
       </div>
+      {result.data && (
+        <div className="grid items-start gap-4 xl:grid-cols-2">
+          <CorrelationsPanel alphaId={result.data.alpha.alphaId} />
+          <PropertiesPanel
+            key={`${result.data.alpha.alphaId}:${result.data.alpha.dateModified ?? ''}`}
+            alpha={result.data.alpha}
+          />
+        </div>
+      )}
     </Page>
   )
 }
@@ -737,6 +795,8 @@ function FocusedExpressionEditor({
 
 function AlphaFeedback({ result }: { result: AlphaView }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const setTemplateLab = useTemplateLab.setState
   const { alpha } = result
   const checks = alpha.checks
   const recheck = useMutation({
@@ -756,6 +816,40 @@ function AlphaFeedback({ result }: { result: AlphaView }) {
       void queryClient.invalidateQueries({ queryKey: ['alpha', alpha.alphaId, 'page'] })
     },
   })
+  const openInTemplateLab = () => {
+    const expression = alpha.code ?? ''
+    const region = String(alpha.settings['region'] ?? 'USA')
+    const universe = String(alpha.settings['universe'] ?? '')
+    const neutralization = String(alpha.settings['neutralization'] ?? '')
+    const investability: ('none' | 'max_trade' | 'max_position')[] = []
+    if (alpha.settings['maxTrade'] === 'ON') investability.push('max_trade')
+    if (alpha.settings['maxPosition'] === 'ON') investability.push('max_position')
+    if (investability.length === 0) investability.push('none')
+    setTemplateLab({
+      region,
+      delay: Number(alpha.settings['delay'] ?? 1),
+      text: expression,
+      variables: {},
+      universes: universe ? [universe] : [],
+      neutralizations: neutralization ? [neutralization] : [],
+      investability,
+      decay: String(alpha.settings['decay'] ?? 0),
+      truncation: String(alpha.settings['truncation'] ?? 0.08),
+      pasteurization: 'ON',
+      nanHandling: 'ON',
+      testYears: '2',
+      testMonths: '0',
+      cores: null,
+      simulations: null,
+      templateId: null,
+      name: '',
+      dirty: false,
+      opened: { text: expression, variables: {} },
+      picking: null,
+      view: 'code',
+    })
+    void navigate({ to: '/labs/template' })
+  }
 
   return (
     <>
@@ -765,6 +859,53 @@ function AlphaFeedback({ result }: { result: AlphaView }) {
         </Notice>
       ))}
       <section className="flex flex-col gap-3 border-t border-hairline pt-4">
+        <div className="flex flex-col gap-2">
+          <h3 className="text-title">Data fields</h3>
+          {alpha.dataFields == null ? (
+            <p className="text-body-compact text-ink-subtle">
+              Data fields could not be determined from this expression.
+            </p>
+          ) : alpha.dataFields.length > 0 ? (
+            <ul className="flex flex-col divide-y divide-hairline-subtle">
+              {alpha.dataFields.map((field) => (
+                <li key={field} className="py-1.5 text-body">
+                  <code className="num break-all text-ink">{field}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-body-compact text-ink-subtle">No data fields used.</p>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="primary"
+            render={<Link to="/alpha/$alphaId" params={{ alphaId: alpha.alphaId }} />}
+          >
+            <MaximizeIcon aria-hidden />
+            Open Full Page
+          </Button>
+          <Button size="sm" variant="secondary" onClick={openInTemplateLab}>
+            Open in Template Lab
+          </Button>
+          <SubmitAlphaButton
+            alphaId={alpha.alphaId}
+            disabled={
+              alpha.status !== 'UNSUBMITTED' || alpha.settings['simulationMode'] === 'QUICK'
+            }
+          />
+          <OpenInBrain url={alpha.brainUrl} />
+          {!isQuickMode(alpha) && (
+            <Button size="sm" loading={recheck.isPending} onClick={() => recheck.mutate()}>
+              {!recheck.isPending && <RefreshCwIcon />}
+              Re-check on BRAIN
+            </Button>
+          )}
+          <AlphaActionsMenu alphaId={alpha.alphaId} />
+        </div>
+      </section>
+      <section className="flex flex-col gap-3 border-t border-hairline pt-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-col gap-0.5">
             <h3 className="text-title">Submission Checks</h3>
@@ -772,12 +913,6 @@ function AlphaFeedback({ result }: { result: AlphaView }) {
               As BRAIN last reported them. Pending checks resolve with Re-check on BRAIN.
             </p>
           </div>
-          {!isQuickMode(alpha) && (
-            <Button size="sm" loading={recheck.isPending} onClick={() => recheck.mutate()}>
-              {!recheck.isPending && <RefreshCwIcon />}
-              Re-check on BRAIN
-            </Button>
-          )}
         </div>
         {recheck.isError && (
           <ErrorNotice

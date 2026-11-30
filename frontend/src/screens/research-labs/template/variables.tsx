@@ -88,6 +88,7 @@ export function VariablesPanel({
   names,
   defs,
   given,
+  recentVariables,
   infos,
   scope,
   presets,
@@ -101,6 +102,8 @@ export function VariablesPanel({
   defs: Record<string, VariableDef | null>
   /** The names defined here rather than by default. */
   given: ReadonlySet<string>
+  /** Last definitions used, offered when a template has no explicit definition. */
+  recentVariables: Record<string, VariableDef>
   infos: Map<string, VariableInfo>
   /** The market, as one of its universes, for the catalog's own queries. */
   scope: Scope | null
@@ -141,7 +144,11 @@ export function VariablesPanel({
                       {info?.operator && <Badge tone="outline">Operator</Badge>}
                       {def && !given.has(name) && (
                         <span className="text-body-compact text-ink-subtle">
-                          {def.kind === 'values' ? 'Preset' : 'Named after its datasets'}
+                          {recentVariables[name] !== undefined
+                            ? 'Last used'
+                            : def.kind === 'values'
+                              ? 'Preset'
+                              : 'Named after its datasets'}
                         </span>
                       )}
                     </div>
@@ -178,6 +185,7 @@ export function VariablesPanel({
           name={editing}
           initial={defs[editing] ?? null}
           given={given.has(editing)}
+          recentlyUsed={recentVariables[editing] !== undefined && !given.has(editing)}
           info={infos.get(editing)}
           scope={scope}
           presets={presets}
@@ -276,6 +284,7 @@ function VariableEditor({
   name,
   initial,
   given,
+  recentlyUsed,
   info,
   scope,
   presets,
@@ -287,6 +296,7 @@ function VariableEditor({
   name: string
   initial: VariableDef | null
   given: boolean
+  recentlyUsed: boolean
   info: VariableInfo | undefined
   scope: Scope | null
   presets: Record<string, string>
@@ -376,7 +386,8 @@ function VariableEditor({
             label="Values"
             hint={
               'Separated by commas: numbers, groups, operator names, or whole expressions ' +
-              'such as bucket(rank(cap), range="0, 1, 0.1").'
+              'such as bucket(rank(cap), range="0, 1, 0.1").' +
+              (recentlyUsed ? ' Last used values restored; edit them here as usual.' : '')
             }
           >
             <Textarea

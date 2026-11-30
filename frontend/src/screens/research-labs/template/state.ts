@@ -13,6 +13,8 @@ export interface TemplateDraft {
   /** Definitions given here, by name without the `$`. A name without one starts from its
    *  preset, or from the dataset, subcategory or category it is named after. */
   variables: Record<string, VariableDef>
+  /** The last definitions used for each variable, to reuse in another template. */
+  recentVariables: Record<string, VariableDef>
   /** Searched, like the variables. Nothing is ticked until the user ticks it. */
   universes: string[]
   neutralizations: string[]
@@ -59,6 +61,7 @@ const DRAFT: TemplateDraft = {
   delay: DEFAULT_SCOPE.delay,
   text: '',
   variables: {},
+  recentVariables: {},
   universes: [],
   neutralizations: [],
   investability: [],
@@ -95,14 +98,30 @@ export const useTemplateLab = create<TemplateDraft & Actions>()(
     (set) => ({
       ...DRAFT,
       open: (templateId, name, text, variables) =>
-        set({ templateId, name, text, variables, dirty: false, opened: { text, variables } }),
+        set((s) => ({
+          templateId,
+          name,
+          text,
+          variables,
+          recentVariables: { ...s.recentVariables, ...whole(s.variables) },
+          dirty: false,
+          opened: { text, variables },
+        })),
       write: (text) => set({ text, dirty: true }),
       define: (name, variable) =>
         set((s) => {
           const variables = { ...s.variables }
           if (variable) variables[name] = variable
           else delete variables[name]
-          return { variables, dirty: true }
+          return {
+            variables,
+            recentVariables: variable
+              ? { ...s.recentVariables, [name]: variable }
+              : Object.fromEntries(
+                  Object.entries(s.recentVariables).filter(([key]) => key !== name),
+                ),
+            dirty: true,
+          }
         }),
       saved: (templateId, name) =>
         set((s) => ({
@@ -117,15 +136,48 @@ export const useTemplateLab = create<TemplateDraft & Actions>()(
       // Version 3 types templates; a draft of blocks keeps only its market and its size.
       // Version 4 repairs a version 3 draft holding a variable opened from a saved template
       // without its defaults: a fields variable with no `dataset_ids` failed the whole screen.
-      version: 4,
+      // Version 5 remembers the last values used for each variable.
+      // Version 6 carries existing draft values forward when a different template is opened.
+      // Version 7 remembers complete definitions, including field selections.
+      version: 7,
       migrate: (stored, version) => {
-        const old = (stored ?? {}) as Partial<TemplateDraft>
+        const old = (stored ?? {}) as Partial<TemplateDraft> & {
+          recentValues?: Record<string, string>
+          recentVariables?: Record<string, VariableDef>
+        }
         if (version === 3)
           return {
             ...DRAFT,
             ...old,
             variables: whole(old.variables),
             opened: { text: old.opened?.text ?? '', variables: whole(old.opened?.variables) },
+            recentVariables: whole(old.variables),
+          }
+        if (version === 4)
+          return {
+            ...DRAFT,
+            ...old,
+            recentVariables: whole(old.variables),
+          }
+        if (version === 5)
+          return {
+            ...DRAFT,
+            ...old,
+            recentVariables: {
+              ...whole(old.variables),
+              ...Object.fromEntries(
+                Object.entries(old.recentValues ?? {}).map(([name, values]) => [
+                  name,
+                  { kind: 'values' as const, values },
+                ]),
+              ),
+            },
+          }
+        if (version === 6)
+          return {
+            ...DRAFT,
+            ...old,
+            recentVariables: { ...whole(old.variables), ...old.recentVariables },
           }
         return {
           ...DRAFT,

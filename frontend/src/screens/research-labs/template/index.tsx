@@ -137,9 +137,15 @@ export function TemplateLabScreen() {
   const defs = useMemo(
     () =>
       Object.fromEntries(
-        names.map((n) => [n, draft.variables[n] ?? defaultOf(n, presets, datasets.data ?? [])]),
+        names.map((n) => [
+          n,
+          draft.variables[n] ??
+            (draft.recentVariables[n] !== undefined
+              ? draft.recentVariables[n]
+              : defaultOf(n, presets, datasets.data ?? [])),
+        ]),
       ) as Record<string, VariableDef | null>,
-    [names, draft.variables, presets, datasets.data],
+    [names, draft.variables, draft.recentVariables, presets, datasets.data],
   )
   const given = useMemo(
     () => new Set(names.filter((n) => draft.variables[n])),
@@ -186,7 +192,7 @@ export function TemplateLabScreen() {
   // Back from the Data Explorer with one variable's datasets and filter.
   useEffect(() => {
     const pick = useDatasetPick.getState().take('/labs/template')
-    const { picking, variables } = useTemplateLab.getState()
+    const { picking, variables, recentVariables } = useTemplateLab.getState()
     if (!pick || !picking) {
       // A pick cancelled in the Explorer leaves nothing to take.
       if (picking) useTemplateLab.setState({ picking: null })
@@ -207,12 +213,26 @@ export function TemplateLabScreen() {
           vector_operators: before?.kind === 'fields' ? (before.vector_operators ?? []) : [],
         },
       },
+      recentVariables: {
+        ...recentVariables,
+        [picking]: {
+          kind: 'fields',
+          dataset_ids: pick.ids,
+          filter: pick.extra ?? null,
+          vector_operators: before?.kind === 'fields' ? (before.vector_operators ?? []) : [],
+        },
+      },
     })
   }, [])
 
   const moreFilters = (name: string, variable: FieldsVariable) => {
     if (!scope) return
-    set({ picking: name, variables: { ...draft.variables, [name]: variable }, dirty: true })
+    set({
+      picking: name,
+      variables: { ...draft.variables, [name]: variable },
+      recentVariables: { ...draft.recentVariables, [name]: variable },
+      dirty: true,
+    })
     // The Explorer opens on this variable's own filter, so it shows the fields it will use.
     useFieldFilter.getState().replace({ ...(variable.filter ?? {}) })
     useDatasetPick.getState().start(scope, variable.dataset_ids, '/labs/template')
@@ -524,6 +544,7 @@ export function TemplateLabScreen() {
         names={names}
         defs={defs}
         given={given}
+        recentVariables={draft.recentVariables}
         infos={infos}
         scope={scope}
         presets={presets}

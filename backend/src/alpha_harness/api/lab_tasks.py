@@ -226,6 +226,7 @@ class AlphaIds(BaseModel):
     """An explicit set of Alphas, for the panes that are not one task's results."""
 
     alpha_ids: list[str] = Field(min_length=1, max_length=20_000, alias="alphaIds")
+    refresh_existing: bool = Field(default=False, alias="refreshExisting")
 
     model_config = {"populate_by_name": True}
 
@@ -596,17 +597,18 @@ async def _prod_correlations(
 @router.post("/prod-correlation", status_code=202)
 async def check_prod_correlation(body: AlphaIds, state: State) -> WorkflowStarted:
     """Ask BRAIN for the Production Correlation of each unsubmitted Alpha here it has not given
-    one for, in the order sent. BRAIN limits these checks per hour, so a long list waits that
-    out and takes hours. No simulation quota."""
+    one for, in the order sent. With ``refresh_existing``, refresh every requested unsubmitted
+    Alpha instead. BRAIN limits these checks per hour, so a long list waits that out and takes
+    hours. No simulation quota."""
     alpha_ids = list(dict.fromkeys(body.alpha_ids))
+    refresh_existing = body.refresh_existing
 
     async def work(task: Task) -> str:
         stored = await state.alphas.by_ids(alpha_ids)
         checks = {a: checks_of(r.get("checks")) for a, r in stored.items()}
         known = await _prod_correlations(state, list(stored), checks)
-        wanted = [
-            a for a in alpha_ids if a in stored and not is_submitted(stored[a]) and a not in known
-        ]
+        eligible = [a for a in alpha_ids if a in stored and not is_submitted(stored[a])]
+        wanted = eligible if refresh_existing else [a for a in eligible if a not in known]
         failed = 0
         for done, alpha_id in enumerate(wanted):
             progress = f"{done} of {len(wanted)}"

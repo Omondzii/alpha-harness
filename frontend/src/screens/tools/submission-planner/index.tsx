@@ -11,6 +11,7 @@ import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { errorMessage } from '@/api/http'
 import { fmt } from '@/lib/format'
+import { DetailSheet } from '@/screens/pool/detail'
 import { PnlChart } from '@/screens/pool/pnl-chart'
 import { labTasks } from '@/screens/tasks/api'
 import {
@@ -19,6 +20,7 @@ import {
   Disclosure,
   Empty,
   ErrorNotice,
+  LINK,
   Metric,
   Notice,
   Page,
@@ -64,6 +66,7 @@ export function SubmissionPlannerScreen() {
   const { task } = useSearch({ from: '/tools/submission-planner' })
   const client = useQueryClient()
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set())
+  const [openAlpha, setOpenAlpha] = useState<string | null>(null)
 
   const tasks = useQuery({ queryKey: ['lab-tasks'], queryFn: labTasks.list })
   const usable = useMemo(
@@ -109,7 +112,16 @@ export function SubmissionPlannerScreen() {
       key: 'alpha',
       header: 'Alpha',
       width: 'minmax(140px,1fr)',
-      cell: (r) => <span className="font-mono">{r.alphaId}</span>,
+      cell: (r) => (
+        <button
+          type="button"
+          className={`${LINK} font-mono`}
+          onClick={() => setOpenAlpha(r.alphaId)}
+          aria-label={`View Alpha ${r.alphaId}`}
+        >
+          {r.alphaId}
+        </button>
+      ),
     },
     {
       key: 'sharpe',
@@ -301,6 +313,7 @@ export function SubmissionPlannerScreen() {
           </Empty>
         </Panel>
       )}
+      <DetailSheet alphaId={openAlpha} onClose={() => setOpenAlpha(null)} />
     </Page>
   )
 }

@@ -49,8 +49,11 @@ export const labTasks = {
   powerPoolWorkflow: (alphaIds: string[]) =>
     http.post<Schemas['WorkflowStarted']>(`${B}/power-pool-workflow`, { alphaIds }),
   /** Asks BRAIN, in this order, for each Production Correlation it has not given yet. */
-  prodCorrelation: (alphaIds: string[]) =>
-    http.post<Schemas['WorkflowStarted']>(`${B}/prod-correlation`, { alphaIds }),
+  prodCorrelation: (alphaIds: string[], refreshExisting = false) =>
+    http.post<Schemas['WorkflowStarted']>(`${B}/prod-correlation`, {
+      alphaIds,
+      refreshExisting,
+    }),
   /** Stops that check; the answers already back stay. */
   stopProdCorrelation: () => http.post<void>(`${B}/prod-correlation/stop`),
 }

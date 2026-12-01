@@ -922,8 +922,9 @@ export interface paths {
         /**
          * Check Prod Correlation
          * @description Ask BRAIN for the Production Correlation of each unsubmitted Alpha here it has not given
-         *     one for, in the order sent. BRAIN limits these checks per hour, so a long list waits that
-         *     out and takes hours. No simulation quota.
+         *     one for, in the order sent. With ``refresh_existing``, refresh every requested unsubmitted
+         *     Alpha instead. BRAIN limits these checks per hour, so a long list waits that out and takes
+         *     hours. No simulation quota.
          */
         post: operations["check_prod_correlation_api_lab_tasks_prod_correlation_post"];
         delete?: never;
@@ -2422,6 +2423,11 @@ export interface components {
         AlphaIds: {
             /** Alphaids */
             alphaIds: string[];
+            /**
+             * Refreshexisting
+             * @default false
+             */
+            refreshExisting: boolean;
         };
         /** AlphaInfo */
         AlphaInfo: {

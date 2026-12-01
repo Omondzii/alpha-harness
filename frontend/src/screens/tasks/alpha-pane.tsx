@@ -310,8 +310,13 @@ export function AlphaPane({
     () => sorted.flatMap((r) => (isUnsubmitted(r) && r.prodCorrelation == null ? [r.alphaId] : [])),
     [sorted],
   )
+  const refreshable = useMemo(
+    () => sorted.flatMap((r) => (isUnsubmitted(r) ? [r.alphaId] : [])),
+    [sorted],
+  )
   const checkProd = useMutation({
-    mutationFn: () => labTasks.prodCorrelation(unchecked),
+    mutationFn: (refreshExisting: boolean) =>
+      labTasks.prodCorrelation(refreshExisting ? refreshable : unchecked, refreshExisting),
     onError: (e) =>
       toast.error('Could not start the Production Correlation check', {
         description: errorMessage(e),
@@ -479,16 +484,28 @@ export function AlphaPane({
               Stop
             </Button>
           ) : (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={unchecked.length === 0 || running}
-              loading={checkProd.isPending}
-              onClick={() => checkProd.mutate()}
-              title={`Asks BRAIN for the ${fmt.int(unchecked.length)} shown without one, top of the table first. BRAIN allows only so many of these checks an hour, so a long list takes hours. No simulation quota.`}
-            >
-              Check Production Correlation
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={unchecked.length === 0 || running}
+                loading={checkProd.isPending && !checkProd.variables}
+                onClick={() => checkProd.mutate(false)}
+                title={`Asks BRAIN for the ${fmt.int(unchecked.length)} shown without one, top of the table first. BRAIN allows only so many of these checks an hour, so a long list takes hours. No simulation quota.`}
+              >
+                Check Missing Correlations
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={refreshable.length === 0 || running}
+                loading={checkProd.isPending && checkProd.variables === true}
+                onClick={() => checkProd.mutate(true)}
+                title={`Re-asks BRAIN for every one of the ${fmt.int(refreshable.length)} shown unsubmitted Alphas, even if a value is already stored. This can take hours because of BRAIN's hourly limit. No simulation quota.`}
+              >
+                Refresh Correlations
+              </Button>
+            </>
           )}
           {running ? (
             <div className="flex w-52 flex-col gap-1">

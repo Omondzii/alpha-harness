@@ -5,7 +5,7 @@
 
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { LineSeries, TickMarkType, type Time } from 'lightweight-charts'
+import { LineSeries, TickMarkType, type IChartApi, type Time } from 'lightweight-charts'
 import {
   AwardIcon,
   CopyIcon,
@@ -15,7 +15,7 @@ import {
   RefreshCwIcon,
   SendIcon,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { type ConsultantQuarter, consultant, today } from '@/api/core'
 import type { components } from '@/api/generated'
@@ -43,6 +43,7 @@ import {
   Progress,
   Skeleton,
   signTone,
+  Switch,
   TEXT_TONE,
   type Tone,
 } from '@/ui/kit'
@@ -360,6 +361,12 @@ const HISTORY_METRICS: HistoryMetric[] = [
     shortLabel: 'Osmosis',
   },
 ]
+const RAW_PERFORMANCE_KEYS = new Set([
+  'combinedAlphaPerformance',
+  'combinedSelectedAlphaPerformance',
+  'combinedPowerPoolAlphaPerformance',
+  'combinedOsmosisPerformance',
+])
 const METRIC_LABELS: Record<string, string> = {
   operatorCount: 'Operators',
   operatorAvg: 'Avg Operators per Alpha',
@@ -427,26 +434,26 @@ function ConsultantSummaryPanel({
 }: {
   query: ReturnType<typeof useQuery<Awaited<ReturnType<typeof consultant.summary>>>>
 }) {
-  const performance = query.data?.performance ?? {}
-  const history = (performance?.history ?? [])
-    .filter(
-      (
-        quarter,
-      ): quarter is ConsultantQuarter & {
-        quarter: { name?: string | null; startDate: string; endDate?: string | null }
-      } => Boolean(quarter.quarter?.startDate),
-    )
-    .map((quarter) => {
-      const recent = [performance.current, performance.previous].find(
-        (item) => item?.quarter?.name === quarter.quarter?.name,
+  const history = useMemo(() => {
+    const performance = query.data?.performance
+    return (performance?.history ?? [])
+      .filter(
+        (
+          quarter,
+        ): quarter is ConsultantQuarter & {
+          quarter: { name?: string | null; startDate: string; endDate?: string | null }
+        } => Boolean(quarter.quarter?.startDate),
       )
-      return recent ? { ...quarter, ...recent, quarter: quarter.quarter } : quarter
-    })
-    .toSorted((a, b) => (a.quarter?.startDate ?? '').localeCompare(b.quarter?.startDate ?? ''))
+      .map((quarter) => {
+        const recent = [performance?.current, performance?.previous].find(
+          (item) => item?.quarter?.name === quarter.quarter?.name,
+        )
+        return recent ? { ...quarter, ...recent, quarter: quarter.quarter } : quarter
+      })
+      .toSorted((a, b) => (a.quarter?.startDate ?? '').localeCompare(b.quarter?.startDate ?? ''))
+  }, [query.data?.performance])
   const allValues = query.data ? consultantValueRows(query.data) : []
-  const metrics = recurringMetrics(history)
-  const [hiddenMetrics, setHiddenMetrics] = useState<Set<string>>(() => new Set())
-  const visibleMetrics = metrics.filter((metric) => !hiddenMetrics.has(metric.key))
+  const metrics = useMemo(() => recurringMetrics(history), [history])
   return (
     <Panel
       title="Consultant Metrics"
@@ -471,11 +478,7 @@ function ConsultantSummaryPanel({
       ) : history.length ? (
         <QuarterHistoryChart
           metrics={metrics}
-          visibleMetrics={visibleMetrics}
           history={history}
-          onVisibleChange={(visible) =>
-            setHiddenMetrics(new Set(metrics.map((metric) => metric.key).filter((key) => !visible.includes(key))))
-          }
         />
       ) : (
         <Empty title="No consultant metrics returned" />
@@ -562,22 +565,42 @@ const SUMMARY_COLUMNS: Column<ConsultantValueRow>[] = [
 
 function QuarterHistoryChart({
   metrics,
-  visibleMetrics,
   history,
-  onVisibleChange,
 }: {
   metrics: HistoryMetric[]
-  visibleMetrics: HistoryMetric[]
   history: ConsultantQuarter[]
-  onVisibleChange: (keys: string[]) => void
 }) {
   const element = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<IChartApi | null>(null)
+  const rawModeRef = useRef(false)
+  const seriesControls = useRef(
+    new Map<
+      string,
+      { setData: (raw: boolean) => void; setVisible: (visible: boolean) => void }
+    >(),
+  )
+  const [hiddenMetrics, setHiddenMetrics] = useState<Set<string>>(() => new Set())
+  const hiddenMetricsRef = useRef(hiddenMetrics)
+  const seriesVisibility = useRef(new Map<string, (visible: boolean) => void>())
+  const visibleMetrics = metrics.filter((metric) => !hiddenMetrics.has(metric.key))
   const visibleKeys = new Set(visibleMetrics.map((metric) => metric.key))
+  const rawPerformanceMode =
+    visibleMetrics.length === RAW_PERFORMANCE_KEYS.size &&
+    visibleMetrics.every((metric) => RAW_PERFORMANCE_KEYS.has(metric.key))
+
+  useEffect(() => {
+    rawModeRef.current = rawPerformanceMode
+  }, [rawPerformanceMode])
+
+  useEffect(() => {
+    hiddenMetricsRef.current = hiddenMetrics
+  }, [hiddenMetrics])
 
   useEffect(() => {
     const node = element.current
     if (!node) return
     const chart = baseChart(node)
+    chartRef.current = chart
     chart.applyOptions({
       localization: { priceFormatter: (value: number) => value.toFixed(0) },
       timeScale: {
@@ -594,7 +617,9 @@ function QuarterHistoryChart({
       handleScroll: false,
       handleScale: false,
     })
-    for (const metric of visibleMetrics) {
+    seriesVisibility.current.clear()
+    seriesControls.current.clear()
+    for (const metric of metrics) {
       const values = history.map((quarter) => {
         const value = quarter[metric.key]
         return typeof value === 'number' ? value : null
@@ -604,14 +629,22 @@ function QuarterHistoryChart({
       const high = Math.max(...finiteValues)
       const series = chart.addSeries(LineSeries, {
         color: metricColor(metric, metrics),
-        lineWidth: 3,
+        lineWidth: 1,
         pointMarkersVisible: true,
         pointMarkersRadius: 4,
         priceLineVisible: false,
         lastValueVisible: false,
       })
-      series.setData(
-        history.flatMap((quarter, index) => {
+      seriesVisibility.current.set(metric.key, (visible) => series.applyOptions({ visible }))
+      const rawPoints = history.flatMap((quarter, index) => {
+        const startDate = quarter.quarter?.startDate
+        if (!startDate) return []
+        const value = values[index]
+        return value === null || value === undefined
+          ? [{ time: startDate as Time }]
+          : [{ time: startDate as Time, value }]
+      })
+      const normalizedPoints = history.flatMap((quarter, index) => {
           const startDate = quarter.quarter?.startDate
           if (!startDate) return []
           const time = startDate as Time
@@ -619,50 +652,106 @@ function QuarterHistoryChart({
           if (value === null || value === undefined) return [{ time }]
           const relative = high === low ? 50 : ((value - low) / (high - low)) * 100
           return [{ time, value: relative }]
-        }),
-      )
+      })
+          series.setData(rawModeRef.current ? rawPoints : normalizedPoints)
+          series.applyOptions({ visible: !hiddenMetricsRef.current.has(metric.key) })
+      seriesControls.current.set(metric.key, {
+        setData: (raw) => series.setData(raw ? rawPoints : normalizedPoints),
+        setVisible: (visible) => series.applyOptions({ visible }),
+      })
     }
+    chart.priceScale('right').setAutoScale(rawModeRef.current)
+    if (!rawModeRef.current) chart.priceScale('right').setVisibleRange({ from: 0, to: 100 })
     chart.timeScale().fitContent()
-    return () => chart.remove()
-  }, [history, metrics, visibleMetrics])
+    return () => {
+      seriesVisibility.current.clear()
+      seriesControls.current.clear()
+      chartRef.current = null
+      chart.remove()
+    }
+  }, [history, metrics])
+
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart) return
+    for (const control of seriesControls.current.values()) control.setData(rawPerformanceMode)
+    const scale = chart.priceScale('right')
+    scale.setAutoScale(rawPerformanceMode)
+    if (!rawPerformanceMode) scale.setVisibleRange({ from: 0, to: 100 })
+  }, [rawPerformanceMode])
+
+  useEffect(() => {
+    for (const [key, control] of seriesControls.current) {
+      control.setVisible(!hiddenMetrics.has(key))
+    }
+  }, [hiddenMetrics])
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap gap-1.5">
-        <Chips
-          items={metrics.map((metric) => {
-            const latest = [...history].reverse().find((quarter) => typeof quarter[metric.key] === 'number')
-            const value = latest?.[metric.key]
-            const formatted =
-              typeof value === 'number'
-                ? metric.count
-                  ? formatCount(value)
-                  : formatPerformance(value)
-                : '—'
-            return {
-              value: metric.key,
-              title: `${metric.label}: ${formatted}`,
-              label: (
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: metricColor(metric, metrics) }}
-                  />
-                  {metric.shortLabel}
-                  <span className="num text-ink-subtle">{formatted}</span>
-                </span>
-              ),
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-2">
+          <Switch
+            checked={rawPerformanceMode}
+            onChange={(enabled) =>
+              setHiddenMetrics(
+                new Set(
+                  enabled
+                    ? metrics
+                        .filter((metric) => !RAW_PERFORMANCE_KEYS.has(metric.key))
+                        .map((metric) => metric.key)
+                    : [],
+                ),
+              )
             }
-          })}
-          value={visibleMetrics.map((metric) => metric.key)}
-          onChange={onVisibleChange}
-          label="Visible consultant metrics"
-        />
+            aria-label="Show only the four performance metrics"
+          />
+          <span className="text-body-compact text-ink-muted">Performance only</span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          <Chips
+            items={metrics.map((metric) => {
+              const latest = [...history]
+                .reverse()
+                .find((quarter) => typeof quarter[metric.key] === 'number')
+              const value = latest?.[metric.key]
+              const formatted =
+                typeof value === 'number'
+                  ? metric.count
+                    ? formatCount(value)
+                    : formatPerformance(value)
+                  : '—'
+              return {
+                value: metric.key,
+                title: `${metric.label}: ${formatted}`,
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden
+                      className="size-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: metricColor(metric, metrics) }}
+                    />
+                    {metric.shortLabel}
+                    <span className="num text-ink-subtle">{formatted}</span>
+                  </span>
+                ),
+              }
+            })}
+            value={visibleMetrics.map((metric) => metric.key)}
+            onChange={(visible) =>
+              setHiddenMetrics(
+                new Set(
+                  metrics.map((metric) => metric.key).filter((key) => !visible.includes(key)),
+                ),
+              )
+            }
+            label="Visible consultant metrics"
+          />
+        </div>
       </div>
       <p className="text-body-compact text-ink-subtle">
-        Each line is scaled independently from 0 to 100 across available quarters; legend values show
-        the original metric.
+        {rawPerformanceMode
+          ? 'The four performance lines share one scale in their original values.'
+          : 'Each line is scaled independently from 0 to 100 across available quarters; legend values show the original metric.'}
       </p>
       <div
         ref={element}

@@ -588,11 +588,11 @@ function QuarterHistoryChart({
   const seriesVisibility = useRef(new Map<string, (visible: boolean) => void>())
   const visibleMetrics = metrics.filter((metric) => !hiddenMetrics.has(metric.key))
   const visibleKeys = new Set(visibleMetrics.map((metric) => metric.key))
-  const performanceMetricsSelected = [...RAW_PERFORMANCE_KEYS].every((key) => visibleKeys.has(key))
-  const nonPerformanceMetrics = visibleMetrics.filter((metric) => !RAW_PERFORMANCE_KEYS.has(metric.key))
   const rawPerformanceMode =
-    performanceMetricsSelected &&
-    nonPerformanceMetrics.every((metric) => metric.key === COMMUNITY_METRIC_KEY)
+    visibleMetrics.length > 0 &&
+    visibleMetrics.every(
+      (metric) => RAW_PERFORMANCE_KEYS.has(metric.key) || metric.key === COMMUNITY_METRIC_KEY,
+    )
   const communityScaleActive = rawPerformanceMode && visibleKeys.has(COMMUNITY_METRIC_KEY)
 
   useEffect(() => {

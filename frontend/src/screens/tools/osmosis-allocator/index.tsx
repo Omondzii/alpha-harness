@@ -1,4 +1,4 @@
-/** Review scope coverage, stage equal point allocations, then explicitly apply them to BRAIN. */
+/** Review scope coverage, stage quality-weighted point allocations, then apply them to BRAIN. */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -19,7 +19,7 @@ import {
 } from '@/ui/kit'
 import { Confirm, Select } from '@/ui/overlay'
 import { type Column, DataTable } from '@/ui/table'
-import { osmosisAllocator, type OsmosisCandidate, type OsmosisScope } from './api'
+import { type OsmosisCandidate, type OsmosisScope, osmosisAllocator } from './api'
 
 const SCOPE_TARGET = 100_000
 const ALPHAS_PER_SCOPE = 10
@@ -46,50 +46,110 @@ function recommendationReason(candidate: OsmosisCandidate, rows: OsmosisCandidat
   const raw = candidate.sharpe
   const constrained = candidate.investabilitySharpe
   const unique = uniqueFields(candidate, rows)
-  if (
-    raw !== null &&
-    raw > 0 &&
-    constrained !== null &&
-    constrained <= raw * 0.4 &&
-    !unique
-  )
+  if (raw !== null && raw > 0 && constrained !== null && constrained <= raw * 0.4 && !unique)
     return 'Investability Sharpe drops by at least 60%'
   if ((candidate.turnover ?? 0) > 0.2)
-    return constrained === null
-      ? 'Over 20% turnover; constrained Sharpe unavailable for manual review'
-      : 'Over 20% turnover; manually review constrained Sharpe robustness'
+    return constrained === null ||
+      constrained <= 0 ||
+      (raw !== null && constrained <= raw * 0.4 && !unique)
+      ? 'Over 20% turnover without robust constrained Sharpe; manual review'
+      : 'Robust constrained Sharpe; review >20% turnover costs'
   if (scoreOf(candidate) <= 0) return 'No positive available Sharpe'
-  if (candidate.investabilitySharpe === null) return 'Ranked by gross Sharpe; constrained Sharpe unavailable'
+  if (candidate.investabilitySharpe === null)
+    return 'Ranked by gross Sharpe; constrained Sharpe unavailable'
   return unique ? 'Unique data field in this scope' : 'Ranked by investability Sharpe'
 }
 
-function shortlist(rows: OsmosisCandidate[]) {
-  return rows
-    .filter((candidate) => {
-      const raw = candidate.sharpe
-      const constrained = candidate.investabilitySharpe
-      const unique = uniqueFields(candidate, rows)
-      const severeDrop =
-        raw !== null && raw > 0 && constrained !== null && constrained <= raw * 0.4 && !unique
-      const highTurnover = (candidate.turnover ?? 0) > 0.2
-      return scoreOf(candidate) > 0 && !severeDrop && !highTurnover
-    })
-    .toSorted((a, b) => scoreOf(b) - scoreOf(a))
-    .slice(0, ALPHAS_PER_SCOPE)
+function hasSevereDrop(candidate: OsmosisCandidate) {
+  return (
+    candidate.sharpe !== null &&
+    candidate.sharpe > 0 &&
+    candidate.investabilitySharpe !== null &&
+    candidate.investabilitySharpe <= candidate.sharpe * 0.4
+  )
 }
 
-function splitEvenly(alphaIds: string[]) {
-  const ordered = [...alphaIds].sort()
-  const base = Math.floor(SCOPE_TARGET / ordered.length)
-  const remainder = SCOPE_TARGET % ordered.length
-  return Object.fromEntries(
-    ordered.map((alphaId, index) => [alphaId, base + (index < remainder ? 1 : 0)]),
+function isRobustHighTurnover(candidate: OsmosisCandidate) {
+  return (
+    (candidate.turnover ?? 0) > 0.2 &&
+    candidate.investabilitySharpe !== null &&
+    candidate.investabilitySharpe > 0
   )
+}
+
+function fieldsSimilarity(left: string[], right: string[]) {
+  const leftSet = new Set(left)
+  const rightSet = new Set(right)
+  const union = new Set([...leftSet, ...rightSet])
+  if (!union.size) return 0
+  let shared = 0
+  for (const value of leftSet) if (rightSet.has(value)) shared += 1
+  return shared / union.size
+}
+
+function similarity(left: OsmosisCandidate, right: OsmosisCandidate) {
+  return (
+    fieldsSimilarity(left.dataFields, right.dataFields) * 0.5 +
+    fieldsSimilarity(left.operators, right.operators) * 0.2 +
+    fieldsSimilarity(left.pyramids, right.pyramids) * 0.2 +
+    (left.type && left.type === right.type ? 0.05 : 0) +
+    (left.neutralization && left.neutralization === right.neutralization ? 0.05 : 0)
+  )
+}
+
+function recommendationQuality(candidate: OsmosisCandidate) {
+  const sharpeConfidence = candidate.investabilitySharpe === null ? 0.75 : 1
+  const turnover = Math.max(0, candidate.turnover ?? 0)
+  const turnoverCost = 1 - Math.min(turnover, 0.5) * 0.4
+  const drawdownPenalty = 1 / (1 + Math.max(0, candidate.drawdown ?? 0) * 0.1)
+  const correlationPenalty = 1 - Math.min(Math.max(candidate.correlation ?? 0, 0), 1) * 0.25
+  const sharpeWeight = Math.max(Number.isFinite(scoreOf(candidate)) ? scoreOf(candidate) : 0, 0.01)
+  return sharpeWeight * sharpeConfidence * turnoverCost * drawdownPenalty * correlationPenalty
+}
+
+function recommendAlphas(rows: OsmosisCandidate[]) {
+  const eligible = rows.filter((candidate) => {
+    const unique = uniqueFields(candidate, rows)
+    return (
+      scoreOf(candidate) > 0 &&
+      (!hasSevereDrop(candidate) || unique) &&
+      ((candidate.turnover ?? 0) <= 0.2 || isRobustHighTurnover(candidate))
+    )
+  })
+  const selected: OsmosisCandidate[] = []
+  const remaining = [...eligible]
+  while (selected.length < ALPHAS_PER_SCOPE && remaining.length) {
+    remaining.sort((a, b) => {
+      const aDiversity =
+        selected.length === 0 ? 0 : Math.max(...selected.map((chosen) => similarity(a, chosen)))
+      const bDiversity =
+        selected.length === 0 ? 0 : Math.max(...selected.map((chosen) => similarity(b, chosen)))
+      const aRank = recommendationQuality(a) * (1 - aDiversity * 0.5)
+      const bRank = recommendationQuality(b) * (1 - bDiversity * 0.5)
+      return (
+        bRank - aRank ||
+        recommendationQuality(b) - recommendationQuality(a) ||
+        a.alphaId.localeCompare(b.alphaId)
+      )
+    })
+    const next = remaining.shift()
+    if (next) selected.push(next)
+  }
+  if (selected.length < ALPHAS_PER_SCOPE) {
+    const fallback = rows
+      .filter((candidate) => !selected.some((chosen) => chosen.alphaId === candidate.alphaId))
+      .toSorted(
+        (a, b) =>
+          recommendationQuality(b) - recommendationQuality(a) || a.alphaId.localeCompare(b.alphaId),
+      )
+    selected.push(...fallback.slice(0, ALPHAS_PER_SCOPE - selected.length))
+  }
+  return selected
 }
 
 function splitBySharpe(selected: OsmosisCandidate[]) {
   const ordered = [...selected].sort((a, b) => a.alphaId.localeCompare(b.alphaId))
-  const weights = ordered.map((candidate) => scoreOf(candidate))
+  const weights = ordered.map((candidate) => recommendationQuality(candidate))
   if (
     ordered.length !== ALPHAS_PER_SCOPE ||
     weights.some((weight) => !Number.isFinite(weight) || weight <= 0)
@@ -111,7 +171,9 @@ function splitBySharpe(selected: OsmosisCandidate[]) {
     const target = priority[index]
     if (target) allocations[target.index] = (allocations[target.index] ?? 0) + 1
   }
-  return Object.fromEntries(ordered.map((candidate, index) => [candidate.alphaId, allocations[index] ?? 1]))
+  return Object.fromEntries(
+    ordered.map((candidate, index) => [candidate.alphaId, allocations[index] ?? 1]),
+  )
 }
 
 export function OsmosisAllocatorScreen() {
@@ -183,7 +245,8 @@ export function OsmosisAllocatorScreen() {
       }
       const active = rows.filter((candidate) => (draft[candidate.alphaId] ?? 0) > 0)
       const points = active.reduce((sum, candidate) => sum + (draft[candidate.alphaId] ?? 0), 0)
-      const valid = active.length === 0 || (active.length === ALPHAS_PER_SCOPE && points === SCOPE_TARGET)
+      const valid =
+        active.length === 0 || (active.length === ALPHAS_PER_SCOPE && points === SCOPE_TARGET)
       return { ...scope, activeCount: active.length, draftPoints: points, valid }
     })
   }, [candidateCache, draft, loadedScopes, scopes])
@@ -324,6 +387,19 @@ export function OsmosisAllocatorScreen() {
       cell: (candidate) => fmt.pct(candidate.turnover),
     },
     {
+      key: 'turnoverBucket',
+      header: 'Turnover bucket',
+      width: '128px',
+      cell: (candidate) =>
+        candidate.turnover === null
+          ? 'Unknown'
+          : candidate.turnover < 0.1
+            ? '<10%'
+            : candidate.turnover <= 0.2
+              ? '10–20%'
+              : '>20% · cost review',
+    },
+    {
       key: 'drawdown',
       header: 'Drawdown',
       align: 'right',
@@ -372,7 +448,8 @@ export function OsmosisAllocatorScreen() {
       header: 'Current',
       align: 'right',
       width: '92px',
-      cell: (candidate) => (candidate.pointsReported ? fmt.int(candidate.osmosisPoints) : 'Unknown'),
+      cell: (candidate) =>
+        candidate.pointsReported ? fmt.int(candidate.osmosisPoints) : 'Unknown',
     },
     {
       key: 'recommended',
@@ -401,12 +478,12 @@ export function OsmosisAllocatorScreen() {
   ]
 
   const recommend = () => {
-    const suggested = shortlist(scopeCandidates)
-    const replaceIds = new Set(scopeCandidates.map((candidate) => candidate.alphaId))
+    const suggested = recommendAlphas(scopeCandidates)
+    const scopeIds = new Set(scopeCandidates.map((candidate) => candidate.alphaId))
     setSelectedIds(
       (current) =>
         new Set([
-          ...[...current].filter((id) => !replaceIds.has(id)),
+          ...[...current].filter((alphaId) => !scopeIds.has(alphaId)),
           ...suggested.map((candidate) => candidate.alphaId),
         ]),
     )
@@ -426,7 +503,7 @@ export function OsmosisAllocatorScreen() {
     <Page>
       <PageHeader
         title="Osmosis Allocator"
-        description="Review scope coverage, compare alpha quality, stage a diversified allocation, and explicitly apply changes to BRAIN."
+        description="Build diversified, cost-aware Alpha pools per region and delay. Review point totals before applying changes to BRAIN."
       />
       {scopeSummary.isPending ? (
         <Skeleton className="h-40 w-full" label="Loading Osmosis scope totals" />
@@ -436,7 +513,7 @@ export function OsmosisAllocatorScreen() {
         <>
           <Panel
             title="Scope requirements"
-            description={`${activeScopes.length} active scopes · ${MIN_SCOPES} required · Exactly ${ALPHAS_PER_SCOPE} alphas and ${fmt.int(SCOPE_TARGET)} points in each active scope`}
+            description={`${activeScopes.length} active scopes · ${MIN_SCOPES} required · Exactly ${ALPHAS_PER_SCOPE} alphas and ${fmt.int(SCOPE_TARGET)} total points in each active scope`}
           >
             <DataTable
               rows={scopeStates}
@@ -448,18 +525,23 @@ export function OsmosisAllocatorScreen() {
             />
           </Panel>
 
-          {(unknownPoints || activeScopes.length < MIN_SCOPES || invalidScopes.length > 0 || invalidPointValues) && (
+          {(unknownPoints ||
+            activeScopes.length < MIN_SCOPES ||
+            invalidScopes.length > 0 ||
+            invalidPointValues) && (
             <Notice tone="warn" title="Allocation plan needs attention">
               {unknownPoints && 'Some per-alpha point values could not be verified. '}
               {invalidPointValues && 'Point values must be whole numbers from 0 to 100,000. '}
-              {activeScopes.length < MIN_SCOPES && `Add scopes until at least ${MIN_SCOPES} are active. `}
-              {invalidScopes.length > 0 && `${invalidScopes.length} active scopes need adjustment; see the scope table above.`}
+              {activeScopes.length < MIN_SCOPES &&
+                `Add scopes until at least ${MIN_SCOPES} are active. `}
+              {invalidScopes.length > 0 &&
+                `${invalidScopes.length} active scopes need adjustment; see the scope table above.`}
             </Notice>
           )}
 
           <Panel
             title="Alpha allocation"
-            description="Recommendations rank positive investability-constrained Sharpe first, fall back to gross Sharpe when unavailable, and flag 60% Sharpe drops and >20% turnover for manual review. Review field/operator variety and correlation before applying."
+            description="The recommendation picks exactly 10 from this scope: it greedily ranks investability Sharpe (gross Sharpe fallback), turnover, drawdown, and pool-level correlation, then penalizes pairwise overlap in fields, operators, categories, type, and neutralization. Severe investability drops are excluded unless the signal is unique; robust high-turnover candidates remain eligible. If fewer than 10 pass these screens, remaining slots use the next highest-quality candidates and are flagged for review. Point weights are separate and need only total 100,000. This view does not rerun out-of-sample, MaxTradeOn, or SuperAlpha simulations."
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 <Select
@@ -474,34 +556,26 @@ export function OsmosisAllocatorScreen() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={!scopeCandidates.length}
+                  disabled={scopeCandidates.length < ALPHAS_PER_SCOPE}
                   onClick={recommend}
                 >
-                  Recommend top 10
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={selectedInScope.length !== ALPHAS_PER_SCOPE}
-                  onClick={() =>
-                    stageScope(
-                      splitEvenly(selectedInScope.map((candidate) => candidate.alphaId)),
-                    )
-                  }
-                >
-                  Equal split
+                  Recommend 10 diversified
                 </Button>
                 <Button
                   size="sm"
                   variant="secondary"
                   disabled={
                     selectedInScope.length !== ALPHAS_PER_SCOPE ||
-                    selectedInScope.some((candidate) => !Number.isFinite(scoreOf(candidate)) || scoreOf(candidate) <= 0)
+                    selectedInScope.some(
+                      (candidate) =>
+                        !Number.isFinite(recommendationQuality(candidate)) ||
+                        recommendationQuality(candidate) <= 0,
+                    )
                   }
-                  title="Weights points by investability Sharpe, falling back to gross Sharpe when unavailable; reserves one point per alpha."
+                  title="Distributes the total 100,000 points using investability Sharpe (gross Sharpe fallback), turnover, and drawdown; every Alpha receives at least one point."
                   onClick={() => stageScope(splitBySharpe(selectedInScope))}
                 >
-                  Weight by Sharpe
+                  Weight by quality
                 </Button>
               </div>
             }
@@ -520,8 +594,8 @@ export function OsmosisAllocatorScreen() {
                   </Notice>
                 )}
                 <p className="text-body-compact text-ink-subtle">
-                  {fmt.int(selectedInScope.length)} of {ALPHAS_PER_SCOPE} selected · Investability Sharpe is the primary
-                  ranking signal; correlation and diversity remain visible for your review.
+                  {fmt.int(selectedInScope.length)} of {ALPHAS_PER_SCOPE} selected · Exactly
+                  {` ${ALPHAS_PER_SCOPE} `}Alphas share the total; point amounts may differ.
                 </p>
                 <DataTable
                   rows={scopeCandidates}
@@ -536,12 +610,11 @@ export function OsmosisAllocatorScreen() {
                           next.has(candidate.alphaId),
                         ).length
                         if (selectedCount >= ALPHAS_PER_SCOPE) {
-                          toast.warning(`A scope can contain at most ${ALPHAS_PER_SCOPE} alphas.`)
+                          toast.warning(`A scope can contain exactly ${ALPHAS_PER_SCOPE} alphas.`)
                           return current
                         }
                         next.add(alphaId)
-                      }
-                      else next.delete(alphaId)
+                      } else next.delete(alphaId)
                       return next
                     })
                   }

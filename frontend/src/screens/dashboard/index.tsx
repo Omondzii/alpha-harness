@@ -368,6 +368,7 @@ const RAW_PERFORMANCE_KEYS = new Set([
   'combinedPowerPoolAlphaPerformance',
   'combinedOsmosisPerformance',
 ])
+const COMMUNITY_METRIC_KEY = 'communityActivity'
 const METRIC_LABELS: Record<string, string> = {
   operatorCount: 'Operators',
   operatorAvg: 'Avg Operators per Alpha',
@@ -579,7 +580,7 @@ function QuarterHistoryChart({
   const seriesControls = useRef(
     new Map<
       string,
-      { setData: (raw: boolean) => void; setVisible: (visible: boolean) => void }
+      { setMode: (raw: boolean) => void; setVisible: (visible: boolean) => void }
     >(),
   )
   const [hiddenMetrics, setHiddenMetrics] = useState<Set<string>>(() => new Set())
@@ -587,9 +588,12 @@ function QuarterHistoryChart({
   const seriesVisibility = useRef(new Map<string, (visible: boolean) => void>())
   const visibleMetrics = metrics.filter((metric) => !hiddenMetrics.has(metric.key))
   const visibleKeys = new Set(visibleMetrics.map((metric) => metric.key))
+  const performanceMetricsSelected = [...RAW_PERFORMANCE_KEYS].every((key) => visibleKeys.has(key))
+  const nonPerformanceMetrics = visibleMetrics.filter((metric) => !RAW_PERFORMANCE_KEYS.has(metric.key))
   const rawPerformanceMode =
-    visibleMetrics.length === RAW_PERFORMANCE_KEYS.size &&
-    visibleMetrics.every((metric) => RAW_PERFORMANCE_KEYS.has(metric.key))
+    performanceMetricsSelected &&
+    nonPerformanceMetrics.every((metric) => metric.key === COMMUNITY_METRIC_KEY)
+  const communityScaleActive = rawPerformanceMode && visibleKeys.has(COMMUNITY_METRIC_KEY)
 
   useEffect(() => {
     rawModeRef.current = rawPerformanceMode
@@ -605,7 +609,9 @@ function QuarterHistoryChart({
     const chart = baseChart(node)
     chartRef.current = chart
     chart.applyOptions({
-      localization: { priceFormatter: (value: number) => value.toFixed(0) },
+      localization: {
+        priceFormatter: (value: number) => value.toFixed(rawModeRef.current ? 2 : 0),
+      },
       timeScale: {
         tickMarkFormatter: (time: Time, type: TickMarkType) => {
           if (type !== TickMarkType.Month && type !== TickMarkType.Year) return ''
@@ -632,6 +638,8 @@ function QuarterHistoryChart({
       const high = Math.max(...finiteValues)
       const series = chart.addSeries(LineSeries, {
         color: metricColor(metric, metrics),
+        priceScaleId:
+          rawModeRef.current && metric.key === COMMUNITY_METRIC_KEY ? 'left' : 'right',
         lineWidth: 1,
         pointMarkersVisible: true,
         pointMarkersRadius: 4,
@@ -656,15 +664,29 @@ function QuarterHistoryChart({
           const relative = high === low ? 50 : ((value - low) / (high - low)) * 100
           return [{ time, value: relative }]
       })
-          series.setData(rawModeRef.current ? rawPoints : normalizedPoints)
+          const usesRawValues =
+            rawModeRef.current &&
+            (RAW_PERFORMANCE_KEYS.has(metric.key) || metric.key === COMMUNITY_METRIC_KEY)
+          series.setData(usesRawValues ? rawPoints : normalizedPoints)
           series.applyOptions({ visible: !hiddenMetricsRef.current.has(metric.key) })
       seriesControls.current.set(metric.key, {
-        setData: (raw) => series.setData(raw ? rawPoints : normalizedPoints),
+            setMode: (raw) => {
+              const usesRaw = raw && (RAW_PERFORMANCE_KEYS.has(metric.key) || metric.key === COMMUNITY_METRIC_KEY)
+              series.applyOptions({
+                priceScaleId: raw && metric.key === COMMUNITY_METRIC_KEY ? 'left' : 'right',
+              })
+              series.setData(usesRaw ? rawPoints : normalizedPoints)
+            },
         setVisible: (visible) => series.applyOptions({ visible }),
       })
     }
     chart.priceScale('right').setAutoScale(rawModeRef.current)
     if (!rawModeRef.current) chart.priceScale('right').setVisibleRange({ from: 0, to: 100 })
+        chart.priceScale('left').applyOptions({
+          visible: rawModeRef.current && !hiddenMetricsRef.current.has(COMMUNITY_METRIC_KEY),
+          autoScale: true,
+          borderVisible: true,
+        })
     chart.timeScale().fitContent()
     return () => {
       seriesVisibility.current.clear()
@@ -677,11 +699,21 @@ function QuarterHistoryChart({
   useEffect(() => {
     const chart = chartRef.current
     if (!chart) return
-    for (const control of seriesControls.current.values()) control.setData(rawPerformanceMode)
+    for (const control of seriesControls.current.values()) control.setMode(rawPerformanceMode)
+    chart.applyOptions({
+      localization: {
+        priceFormatter: (value: number) => value.toFixed(rawPerformanceMode ? 2 : 0),
+      },
+    })
     const scale = chart.priceScale('right')
     scale.setAutoScale(rawPerformanceMode)
     if (!rawPerformanceMode) scale.setVisibleRange({ from: 0, to: 100 })
-  }, [rawPerformanceMode])
+    chart.priceScale('left').applyOptions({
+      visible: communityScaleActive,
+      autoScale: true,
+      borderVisible: communityScaleActive,
+    })
+  }, [communityScaleActive, rawPerformanceMode])
 
   useEffect(() => {
     for (const [key, control] of seriesControls.current) {
@@ -694,21 +726,25 @@ function QuarterHistoryChart({
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
           <Switch
-            checked={rawPerformanceMode}
+            checked={communityScaleActive}
             onChange={(enabled) =>
               setHiddenMetrics(
                 new Set(
                   enabled
                     ? metrics
-                        .filter((metric) => !RAW_PERFORMANCE_KEYS.has(metric.key))
+                        .filter(
+                          (metric) =>
+                            !RAW_PERFORMANCE_KEYS.has(metric.key) &&
+                            metric.key !== COMMUNITY_METRIC_KEY,
+                        )
                         .map((metric) => metric.key)
                     : [],
                 ),
               )
             }
-            aria-label="Show only the four performance metrics"
+            aria-label="Show performance metrics with community score"
           />
-          <span className="text-body-compact text-ink-muted">Performance only</span>
+          <span className="text-body-compact text-ink-muted">Performance + community</span>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <Chips
@@ -752,8 +788,10 @@ function QuarterHistoryChart({
         </div>
       </div>
       <p className="text-body-compact text-ink-subtle">
-        {rawPerformanceMode
-          ? 'The four performance lines share one scale in their original values.'
+        {communityScaleActive
+          ? 'Performance uses the right scale; Community Activity uses the left scale.'
+          : rawPerformanceMode
+            ? 'The four performance lines share one scale in their original values.'
           : 'Each line is scaled independently from 0 to 100 across available quarters; legend values show the original metric.'}
       </p>
       <div

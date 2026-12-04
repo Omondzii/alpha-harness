@@ -9,6 +9,7 @@ import { Page } from '@/ui/kit'
 const ABOUT: Record<(typeof TOOL_TABS)[number]['tab'], string> = {
   'settings-sampler': 'Sweep one Alpha across Simulation Settings to find where it works best.',
   'submission-planner': 'Pick which Alphas to submit, and in what order.',
+  'osmosis-allocator': 'Review scope coverage, diversify candidates, and stage Osmosis points.',
   'correlation-breaker': 'Re-shape an Alpha that is already in the Production Pool.',
   'decay-sweep': 'Sweep decay while holding an Alpha’s expression and settings fixed.',
   'truncation-sweep': 'Sweep truncation while holding an Alpha’s expression and settings fixed.',
@@ -20,6 +21,7 @@ const ABOUT: Record<(typeof TOOL_TABS)[number]['tab'], string> = {
 const SEARCH = {
   'settings-sampler': { alpha: undefined },
   'submission-planner': { task: undefined },
+  'osmosis-allocator': {},
   'correlation-breaker': { alpha: undefined },
   'decay-sweep': { alpha: undefined },
   'truncation-sweep': { alpha: undefined },

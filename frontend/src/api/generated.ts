@@ -728,6 +728,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/consultant/allocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Allocations
+         * @description Read scope totals, or a single scope's submitted Alpha assignments from BRAIN.
+         *
+         *     Quality and expression diversity are enriched from the local vault, which avoids one
+         *     additional platform request per Alpha.
+         */
+        get: operations["allocations_api_consultant_allocations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/consultant/allocations/{alpha_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Osmosis Points
+         * @description Update one submitted Alpha's Osmosis points after client-side review.
+         */
+        patch: operations["update_osmosis_points_api_consultant_allocations__alpha_id__patch"];
+        trace?: never;
+    };
+    "/api/consultant/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Summary
+         * @description Return BRAIN's consultant summary unchanged; its response schema is undocumented.
+         */
+        get: operations["summary_api_consultant_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/evolution-lab/options": {
         parameters: {
             query?: never;
@@ -4101,6 +4164,79 @@ export interface components {
             /** Vector */
             vector: string[];
         };
+        /** OsmosisAllocations */
+        OsmosisAllocations: {
+            /** Candidates */
+            candidates: components["schemas"]["OsmosisCandidate"][];
+            /** Scopes */
+            scopes: components["schemas"]["OsmosisScope"][];
+            /** Total */
+            total: number;
+        };
+        /** OsmosisCandidate */
+        OsmosisCandidate: {
+            /** Alphaid */
+            alphaId: string;
+            /** Correlation */
+            correlation?: number | null;
+            /** Datafields */
+            dataFields?: string[];
+            /** Delay */
+            delay: number;
+            /** Drawdown */
+            drawdown: number | null;
+            /** Investabilitysharpe */
+            investabilitySharpe: number | null;
+            /** Name */
+            name: string | null;
+            /** Neutralization */
+            neutralization: string | null;
+            /** Operators */
+            operators?: string[];
+            /** Osmosispoints */
+            osmosisPoints: number;
+            /** Pointsreported */
+            pointsReported: boolean;
+            /** Pyramids */
+            pyramids?: string[];
+            /** Region */
+            region: string;
+            /** Sharpe */
+            sharpe: number | null;
+            /** Status */
+            status: string | null;
+            /** Turnover */
+            turnover: number | null;
+            /** Type */
+            type: string | null;
+            /** Universe */
+            universe: string | null;
+        };
+        /** OsmosisPointsSaved */
+        OsmosisPointsSaved: {
+            /** Alphaid */
+            alphaId: string;
+            /** Osmosispoints */
+            osmosisPoints: number;
+        };
+        /** OsmosisPointsUpdate */
+        OsmosisPointsUpdate: {
+            /** Osmosispoints */
+            osmosisPoints: number;
+        };
+        /** OsmosisScope */
+        OsmosisScope: {
+            /** Alphas */
+            alphas: number;
+            /** Delay */
+            delay: number;
+            /** Pointsallocated */
+            pointsAllocated: number;
+            /** Region */
+            region: string;
+            /** Scalable */
+            scalable: boolean;
+        };
         /** OtherPaymentRecord */
         OtherPaymentRecord: {
             /** Date */
@@ -7259,6 +7395,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Competitions"];
+                };
+            };
+        };
+    };
+    allocations_api_consultant_allocations_get: {
+        parameters: {
+            query?: {
+                region?: string | null;
+                delay?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OsmosisAllocations"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_osmosis_points_api_consultant_allocations__alpha_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alpha_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OsmosisPointsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OsmosisPointsSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    summary_api_consultant_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };

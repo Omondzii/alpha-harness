@@ -116,6 +116,15 @@ const submissionPlanner = createRoute({
   ),
 })
 
+const osmosisAllocator = createRoute({
+  getParentRoute: () => tools,
+  path: 'osmosis-allocator',
+  component: lazyRouteComponent(
+    () => import('@/screens/tools/osmosis-allocator'),
+    'OsmosisAllocatorScreen',
+  ),
+})
+
 const correlationBreaker = createRoute({
   getParentRoute: () => tools,
   path: 'correlation-breaker',
@@ -282,6 +291,7 @@ const routeTree = root.addChildren([
     toolsIndex,
     settingsSampler,
     submissionPlanner,
+    osmosisAllocator,
     correlationBreaker,
     decaySweep,
     truncationSweep,

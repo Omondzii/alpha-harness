@@ -20,6 +20,7 @@ import {
 } from '@/screens/research-labs/template/api'
 import { ExpressionCode, TemplateEditor } from '@/screens/research-labs/template/editor'
 import {
+  Badge,
   Button,
   Chips,
   Disclosure,
@@ -711,7 +712,7 @@ function ExpressionCatalog({
           matching.map((recipe) => {
             const isAdded = added.includes(recipe.code)
             const canAdd = added.length < MAX_CUSTOM_RECIPES
-            const source = recipe.sources[0]?.split(' · ').at(-1)
+            const source = recipe.sources[0]
             const copy = async () => {
               const value = source ? `${recipe.code}\n// AlphaID: ${source}` : recipe.code
               try {
@@ -728,9 +729,15 @@ function ExpressionCatalog({
               >
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <ExpressionCode value={recipe.code} />
-                  {source && (
-                    <code className="num break-all text-caption text-ink-subtle">{source}</code>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 text-caption text-ink-subtle">
+                    {recipe.region ? (
+                      <Badge tone="muted">{recipe.region}</Badge>
+                    ) : (
+                      <span>Region unavailable</span>
+                    )}
+                    <span>Last used {fmt.dateTime(recipe.lastUsedAt)}</span>
+                    {source && <code className="num break-all">{source}</code>}
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button

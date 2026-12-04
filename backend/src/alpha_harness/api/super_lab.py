@@ -1,6 +1,7 @@
 """Super Alpha Lab: one form, one task of SuperAlphas from your own submitted Alphas."""
 
 import asyncio
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter
@@ -93,6 +94,8 @@ class SubmittedExpression(Out):
     code: str
     used_by: int
     sources: list[str]
+    last_used_at: datetime | None
+    region: str | None
 
 
 class SubmittedExpressions(Out):
@@ -108,8 +111,8 @@ def _recipe_name(name: str | None, alpha_id: str, expression_type: str) -> str:
 
 
 async def _submitted_expressions(endpoints: BrainEndpoints) -> SubmittedExpressions:
-    selections: dict[str, tuple[str, int, list[str]]] = {}
-    combos: dict[str, tuple[str, int, list[str]]] = {}
+    selections: dict[str, tuple[str, int, list[str], datetime | None, str | None]] = {}
+    combos: dict[str, tuple[str, int, list[str], datetime | None, str | None]] = {}
     offset = 0
     truncated = False
     omitted = 0
@@ -134,7 +137,14 @@ async def _submitted_expressions(endpoints: BrainEndpoints) -> SubmittedExpressi
         candidates = [alpha for alpha in candidates if alpha.type == SimulationType.SUPER]
 
         async def complete(alpha: Alpha) -> Alpha:
-            if alpha.selection and alpha.selection.code and alpha.combo and alpha.combo.code:
+            if (
+                alpha.selection
+                and alpha.selection.code
+                and alpha.combo
+                and alpha.combo.code
+                and alpha.settings
+                and alpha.date_submitted
+            ):
                 return alpha
             async with semaphore:
                 return await endpoints.get_alpha(alpha.id)
@@ -142,29 +152,43 @@ async def _submitted_expressions(endpoints: BrainEndpoints) -> SubmittedExpressi
         full_alphas = await asyncio.gather(*(complete(alpha) for alpha in candidates))
         for alpha in full_alphas:
             source = alpha.id
+            last_used_at = alpha.date_submitted
+            region = alpha.settings.region if alpha.settings else None
             if alpha.selection and (code := alpha.selection.code):
                 if len(code) <= 2000:
-                    name, count, sources = selections.get(
-                        code,
-                        (_recipe_name(alpha.name, alpha.id, "selection"), 0, []),
+                    is_first = code not in selections
+                    name, count, sources, previous_date, previous_region = selections.get(
+                        code, (_recipe_name(alpha.name, alpha.id, "selection"), 0, [], None, None)
+                    )
+                    is_latest = is_first or (
+                        last_used_at is not None
+                        and (previous_date is None or last_used_at > previous_date)
                     )
                     selections[code] = (
                         name,
                         count + 1,
-                        sources or [source],
+                        [source] if is_latest else sources,
+                        last_used_at if is_latest else previous_date,
+                        region if is_latest else previous_region,
                     )
                 else:
                     omitted += 1
             if alpha.combo and (code := alpha.combo.code):
                 if len(code) <= 2000:
-                    name, count, sources = combos.get(
-                        code,
-                        (_recipe_name(alpha.name, alpha.id, "combo"), 0, []),
+                    is_first = code not in combos
+                    name, count, sources, previous_date, previous_region = combos.get(
+                        code, (_recipe_name(alpha.name, alpha.id, "combo"), 0, [], None, None)
+                    )
+                    is_latest = is_first or (
+                        last_used_at is not None
+                        and (previous_date is None or last_used_at > previous_date)
                     )
                     combos[code] = (
                         name,
                         count + 1,
-                        sources or [source],
+                        [source] if is_latest else sources,
+                        last_used_at if is_latest else previous_date,
+                        region if is_latest else previous_region,
                     )
                 else:
                     omitted += 1
@@ -178,12 +202,38 @@ async def _submitted_expressions(endpoints: BrainEndpoints) -> SubmittedExpressi
 
     return SubmittedExpressions(
         selections=[
-            SubmittedExpression(name=name, code=code, used_by=count, sources=sources)
-            for code, (name, count, sources) in selections.items()
+            SubmittedExpression(
+                name=name,
+                code=code,
+                used_by=count,
+                sources=sources,
+                last_used_at=last_used_at,
+                region=region,
+            )
+            for code, (name, count, sources, last_used_at, region) in sorted(
+                selections.items(),
+                key=lambda item: (
+                    item[1][3].timestamp() if item[1][3] is not None else float("-inf")
+                ),
+                reverse=True,
+            )
         ],
         combos=[
-            SubmittedExpression(name=name, code=code, used_by=count, sources=sources)
-            for code, (name, count, sources) in combos.items()
+            SubmittedExpression(
+                name=name,
+                code=code,
+                used_by=count,
+                sources=sources,
+                last_used_at=last_used_at,
+                region=region,
+            )
+            for code, (name, count, sources, last_used_at, region) in sorted(
+                combos.items(),
+                key=lambda item: (
+                    item[1][3].timestamp() if item[1][3] is not None else float("-inf")
+                ),
+                reverse=True,
+            )
         ],
         truncated=truncated,
         omitted=omitted,

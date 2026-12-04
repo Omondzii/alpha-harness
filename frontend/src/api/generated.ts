@@ -5292,8 +5292,12 @@ export interface components {
         SubmittedExpression: {
             /** Code */
             code: string;
+            /** Lastusedat */
+            lastUsedAt: string | null;
             /** Name */
             name: string;
+            /** Region */
+            region: string | null;
             /** Sources */
             sources: string[];
             /** Usedby */

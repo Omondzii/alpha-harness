@@ -4,20 +4,29 @@
  */
 
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { AwardIcon, CopyIcon, CpuIcon, LayersIcon, MaximizeIcon, SendIcon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
-import { useState, type ReactNode } from 'react'
+import { LineSeries, TickMarkType, type Time } from 'lightweight-charts'
+import {
+  AwardIcon,
+  CopyIcon,
+  CpuIcon,
+  LayersIcon,
+  MaximizeIcon,
+  RefreshCwIcon,
+  SendIcon,
+} from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { BRAIN_ALPHA_URL } from '@/screens/pool/api'
-import { today } from '@/api/core'
+import { type ConsultantQuarter, consultant, today } from '@/api/core'
 import type { components } from '@/api/generated'
 import { errorMessage, http } from '@/api/http'
 import { cn } from '@/lib/cn'
 import { fmt } from '@/lib/format'
-
 import { useNow } from '@/lib/now'
 import { useRefetchOn } from '@/lib/ws'
 import { alpha as alphaApi } from '@/screens/alpha/api'
+import { BRAIN_ALPHA_URL } from '@/screens/pool/api'
+import { baseChart, color, zeroLine } from '@/screens/pool/pnl-chart'
 import { AstInspector, checkFigure } from '@/screens/pool/shared'
 import {
   Badge,
@@ -27,16 +36,17 @@ import {
   ErrorNotice,
   KV,
   Metric,
+  Notice,
   Page,
   Panel,
   Progress,
-  Notice,
   Skeleton,
-  TEXT_TONE,
   signTone,
+  TEXT_TONE,
   type Tone,
 } from '@/ui/kit'
 import { Sheet } from '@/ui/overlay'
+import { type Column, DataTable } from '@/ui/table'
 import { GettingStarted } from './getting-started'
 import { WorkInFlight } from './work'
 
@@ -45,6 +55,11 @@ type QuarterStanding = components['schemas']['QuarterStanding']
 export function DashboardScreen() {
   const [selectedAlphaId, setSelectedAlphaId] = useState<string | null>(null)
   const day = useQuery({ queryKey: ['today'], queryFn: () => today.get() })
+  const consultantSummary = useQuery({
+    queryKey: ['consultant-summary'],
+    queryFn: consultant.summary,
+    staleTime: 10 * 60 * 1000,
+  })
   useRefetchOn('simulations', ['today'], 10_000)
   const sims = day.data?.simulations
   const submissions = useQuery({
@@ -193,6 +208,8 @@ export function DashboardScreen() {
         />
       </div>
 
+      <ConsultantSummaryPanel query={consultantSummary} />
+
       <WorkInFlight />
       <Panel
         title="Alphas Submitted Today"
@@ -313,6 +330,251 @@ export function DashboardScreen() {
         onClose={() => setSelectedAlphaId(null)}
       />
     </Page>
+  )
+}
+
+type HistoryMetric = { key: string; label: string; count?: boolean }
+
+const HISTORY_METRICS: HistoryMetric[] = [
+  { key: 'alphaCount', label: 'Signals', count: true },
+  { key: 'pyramidCount', label: 'Pyramids Completed', count: true },
+  { key: 'combinedAlphaPerformance', label: 'Combined Alpha Performance' },
+  { key: 'combinedSelectedAlphaPerformance', label: 'Combined Selected Alpha Performance' },
+  { key: 'combinedPowerPoolAlphaPerformance', label: 'Combined Power Pool Alpha Performance' },
+  { key: 'combinedOsmosisPerformance', label: 'Combined Osmosis Performance' },
+]
+const METRIC_LABELS: Record<string, string> = {
+  operatorCount: 'Operators',
+  operatorAvg: 'Avg Operators per Alpha',
+  fieldCount: 'Datafields',
+  fieldAvg: 'Avg Datafields per Alpha',
+  communityActivity: 'Community Activity',
+  maxSimulationStreak: 'Max Simulation Streak',
+  completedReferrals: 'Completed Referrals',
+}
+const countFormat = new Intl.NumberFormat()
+const formatCount = (number: number) => countFormat.format(number)
+const formatPerformance = (number: number) => number.toFixed(2)
+
+function recurringMetrics(history: ConsultantQuarter[]): HistoryMetric[] {
+  const known = new Set(HISTORY_METRICS.map((metric) => metric.key))
+  const appearances = new Map<string, number>()
+  for (const quarter of history) {
+    for (const [key, value] of Object.entries(quarter)) {
+      if (typeof value === 'number') appearances.set(key, (appearances.get(key) ?? 0) + 1)
+    }
+  }
+  const additional = [...appearances]
+    .filter(([key, count]) => count > 1 && !known.has(key))
+    .map(([key]): HistoryMetric => ({
+      key,
+      label: METRIC_LABELS[key] ?? humanizeKey(key),
+      count: /count|streak|referral/i.test(key),
+    }))
+    .toSorted((a, b) => a.label.localeCompare(b.label))
+  return [...HISTORY_METRICS, ...additional]
+}
+
+function ConsultantSummaryPanel({
+  query,
+}: {
+  query: ReturnType<typeof useQuery<Awaited<ReturnType<typeof consultant.summary>>>>
+}) {
+  const performance = query.data?.performance ?? {}
+  const history = (performance?.history ?? [])
+    .filter(
+      (
+        quarter,
+      ): quarter is ConsultantQuarter & {
+        quarter: { name?: string | null; startDate: string; endDate?: string | null }
+      } => Boolean(quarter.quarter?.startDate),
+    )
+    .map((quarter) => {
+      const recent = [performance.current, performance.previous].find(
+        (item) => item?.quarter?.name === quarter.quarter?.name,
+      )
+      return recent ? { ...quarter, ...recent, quarter: quarter.quarter } : quarter
+    })
+    .toSorted((a, b) => (a.quarter?.startDate ?? '').localeCompare(b.quarter?.startDate ?? ''))
+  const allValues = query.data ? consultantValueRows(query.data) : []
+  const metrics = recurringMetrics(history)
+  return (
+    <Panel
+      title="Consultant Metrics"
+      description="Current summary from BRAIN"
+      actions={
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Refresh consultant metrics"
+          title="Refresh consultant metrics"
+          loading={query.isFetching}
+          onClick={() => void query.refetch()}
+        >
+          {!query.isFetching && <RefreshCwIcon aria-hidden />}
+        </Button>
+      }
+    >
+      {query.isPending ? (
+        <Skeleton className="h-16 w-full" label="Loading consultant metrics" />
+      ) : query.isError ? (
+        <ErrorNotice error={query.error} title="Consultant metrics could not load" />
+      ) : history.length ? (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
+          {metrics.map((metric) => (
+            <QuarterTrend key={metric.key} metric={metric} history={history} />
+          ))}
+        </div>
+      ) : (
+        <Empty title="No consultant metrics returned" />
+      )}
+      {!query.isPending && !query.isError && allValues.length > 0 && (
+        <div className="mt-4 border-t border-hairline pt-4">
+          <h3 className="mb-2 text-title font-medium text-ink">All BRAIN summary values</h3>
+          <DataTable
+            rows={allValues}
+            columns={SUMMARY_COLUMNS}
+            rowKey={(row) => row.path}
+            label="All consultant summary values"
+            maxHeight="55vh"
+            rowHeight={32}
+          />
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+type ConsultantValueRow = { path: string; value: string }
+
+const humanizeKey = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('_', ' ')
+
+function consultantValueRows(summary: unknown): ConsultantValueRow[] {
+  const rows: ConsultantValueRow[] = []
+  const formatValue = (value: unknown) => {
+    if (value === null || value === undefined) return '—'
+    if (typeof value === 'number')
+      return new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(value)
+    if (typeof value === 'string' || typeof value === 'boolean') return String(value)
+    return JSON.stringify(value)
+  }
+  const visit = (value: unknown, path: string[]) => {
+    if (Array.isArray(value)) {
+      if (value.length === 0) rows.push({ path: path.join(' · '), value: '[]' })
+      value.forEach((item, index) => {
+        const record = item && typeof item === 'object' ? (item as Record<string, unknown>) : null
+        const quarter = record?.['quarter'] as { name?: unknown } | undefined
+        const itemName =
+          typeof quarter?.name === 'string'
+            ? quarter.name
+            : typeof record?.['region'] === 'string'
+              ? `${record['region']}/D${String(record['delay'] ?? '?')}`
+              : `Item ${index + 1}`
+        visit(item, [...path, itemName])
+      })
+      return
+    }
+    if (value !== null && typeof value === 'object') {
+      const entries = Object.entries(value)
+      if (entries.length === 0) rows.push({ path: path.join(' · '), value: '{}' })
+      for (const [key, child] of entries) {
+        if (key === 'quarter' && child && typeof child === 'object') {
+          for (const [periodKey, periodValue] of Object.entries(child)) {
+            rows.push({
+              path: [...path, 'Quarter', humanizeKey(periodKey)].join(' · '),
+              value: formatValue(periodValue),
+            })
+          }
+        } else {
+          visit(child, [...path, humanizeKey(key)])
+        }
+      }
+      return
+    }
+    rows.push({ path: path.join(' · '), value: formatValue(value) })
+  }
+  visit(summary, [])
+  return rows
+}
+
+const SUMMARY_COLUMNS: Column<ConsultantValueRow>[] = [
+  { key: 'path', header: 'Metric / Period', width: 'minmax(300px,2fr)', cell: (row) => row.path },
+  {
+    key: 'value',
+    header: 'Value',
+    width: 'minmax(120px,1fr)',
+    align: 'right',
+    cell: (row) => row.value,
+  },
+]
+
+function QuarterTrend({
+  metric,
+  history,
+}: {
+  metric: HistoryMetric
+  history: ConsultantQuarter[]
+}) {
+  const element = useRef<HTMLDivElement>(null)
+  const latest = history.at(-1)
+  const value = latest?.[metric.key]
+  const format = metric.count ? formatCount : formatPerformance
+
+  useEffect(() => {
+    const node = element.current
+    if (!node) return
+    const chart = baseChart(node)
+    chart.applyOptions({
+      localization: { priceFormatter: format },
+      timeScale: {
+        tickMarkFormatter: (time: Time, type: TickMarkType) => {
+          if (type !== TickMarkType.Month && type !== TickMarkType.Year) return ''
+          const date = String(time)
+          const month = Number(date.slice(5, 7))
+          return `Q${Math.ceil(month / 3)} '${date.slice(2, 4)}`
+        },
+        rightOffset: 0,
+        fixLeftEdge: true,
+        fixRightEdge: true,
+      },
+      handleScroll: false,
+      handleScale: false,
+    })
+    const series = chart.addSeries(LineSeries, {
+      color: color(metric.count ? 'color-status-running' : 'color-ink'),
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceFormat: { type: 'custom', formatter: format },
+    })
+    const points = history.flatMap((quarter) => {
+      const startDate = quarter.quarter?.startDate
+      if (!startDate) return []
+      const point = { time: startDate as Time }
+      const amount = quarter[metric.key]
+      return typeof amount === 'number' ? [{ ...point, value: amount }] : [point]
+    })
+    series.setData(points)
+    if (!metric.count) series.createPriceLine(zeroLine())
+    chart.timeScale().fitContent()
+    return () => chart.remove()
+  }, [format, history, metric.count, metric.key])
+
+  return (
+    <section className="min-w-0 rounded-md border border-hairline bg-surface-2 px-3 pt-3">
+      <header className="flex min-h-10 items-start justify-between gap-2">
+        <h3 className="text-body-compact font-medium text-ink-subtle">{metric.label}</h3>
+        <span className="num shrink-0 text-title font-semibold text-ink">
+          {typeof value === 'number' ? format(value) : '—'}
+        </span>
+      </header>
+      <div
+        ref={element}
+        role="img"
+        aria-label={`${metric.label} by quarter`}
+        className="h-36 w-full min-w-0"
+      />
+    </section>
   )
 }
 

@@ -330,6 +330,11 @@ class BrainEndpoints:
         r = await self.client.request("GET", "/users/self/alphas/summary", version=V_ALPHA_SUMMARY)
         return r.body if isinstance(r.body, dict) else {}
 
+    async def consultant_summary(self) -> dict[str, Any]:
+        """Undocumented consultant metrics, returned by BRAIN without interpretation."""
+        r = await self.client.request("GET", "/users/self/consultant/summary")
+        return r.body if isinstance(r.body, dict) else {}
+
     # -- competitions ----------------------------------------------------
 
     async def competitions(self) -> list[dict[str, Any]]:

@@ -67,6 +67,33 @@ export const today = {
   bar: () => http.get<BarStatus>('/api/today/bar'),
 }
 
+export interface ConsultantQuarter {
+  quarter?: { name?: string | null; startDate?: string | null; endDate?: string | null } | null
+  alphaCount?: number | null
+  pyramidCount?: number | null
+  combinedAlphaPerformance?: number | null
+  combinedSelectedAlphaPerformance?: number | null
+  combinedPowerPoolAlphaPerformance?: number | null
+  combinedOsmosisPerformance?: number | null
+  [key: string]: unknown
+}
+
+export interface ConsultantSummary {
+  performance?: {
+    current?: ConsultantQuarter | null
+    previous?: ConsultantQuarter | null
+    history?: ConsultantQuarter[] | null
+    [key: string]: unknown
+  } | null
+  osmosis?: Record<string, unknown>[] | null
+  [key: string]: unknown
+}
+
+export const consultant = {
+  /** Quarter-by-quarter consultant metrics from BRAIN. */
+  summary: () => http.get<ConsultantSummary>('/api/consultant/summary'),
+}
+
 export const auth = {
   /** Omit both to sign in with the stored credential. */
   login: (email?: string, password?: string) =>

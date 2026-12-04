@@ -33,6 +33,7 @@ import {
   Button,
   Chips,
   checkTone,
+  Disclosure,
   Empty,
   ErrorNotice,
   KV,
@@ -484,8 +485,10 @@ function ConsultantSummaryPanel({
         <Empty title="No consultant metrics returned" />
       )}
       {!query.isPending && !query.isError && allValues.length > 0 && (
-        <div className="mt-4 border-t border-hairline pt-4">
-          <h3 className="mb-2 text-title font-medium text-ink">All BRAIN summary values</h3>
+        <Disclosure
+          summary={`All BRAIN summary values (${fmt.int(allValues.length)})`}
+          className="mt-4"
+        >
           <DataTable
             rows={allValues}
             columns={SUMMARY_COLUMNS}
@@ -494,7 +497,7 @@ function ConsultantSummaryPanel({
             maxHeight="55vh"
             rowHeight={32}
           />
-        </div>
+        </Disclosure>
       )}
     </Panel>
   )

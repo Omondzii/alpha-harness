@@ -26,11 +26,12 @@ import { useNow } from '@/lib/now'
 import { useRefetchOn } from '@/lib/ws'
 import { alpha as alphaApi } from '@/screens/alpha/api'
 import { BRAIN_ALPHA_URL } from '@/screens/pool/api'
-import { baseChart, color, zeroLine } from '@/screens/pool/pnl-chart'
+import { baseChart } from '@/screens/pool/pnl-chart'
 import { AstInspector, checkFigure } from '@/screens/pool/shared'
 import {
   Badge,
   Button,
+  Chips,
   checkTone,
   Empty,
   ErrorNotice,
@@ -333,15 +334,31 @@ export function DashboardScreen() {
   )
 }
 
-type HistoryMetric = { key: string; label: string; count?: boolean }
+type HistoryMetric = { key: string; label: string; shortLabel: string; count?: boolean }
 
 const HISTORY_METRICS: HistoryMetric[] = [
-  { key: 'alphaCount', label: 'Signals', count: true },
-  { key: 'pyramidCount', label: 'Pyramids Completed', count: true },
-  { key: 'combinedAlphaPerformance', label: 'Combined Alpha Performance' },
-  { key: 'combinedSelectedAlphaPerformance', label: 'Combined Selected Alpha Performance' },
-  { key: 'combinedPowerPoolAlphaPerformance', label: 'Combined Power Pool Alpha Performance' },
-  { key: 'combinedOsmosisPerformance', label: 'Combined Osmosis Performance' },
+  { key: 'alphaCount', label: 'Signals', shortLabel: 'Signals', count: true },
+  { key: 'pyramidCount', label: 'Pyramids Completed', shortLabel: 'Pyramids', count: true },
+  {
+    key: 'combinedAlphaPerformance',
+    label: 'Combined Alpha Performance',
+    shortLabel: 'Alpha perf.',
+  },
+  {
+    key: 'combinedSelectedAlphaPerformance',
+    label: 'Combined Selected Alpha Performance',
+    shortLabel: 'Selected',
+  },
+  {
+    key: 'combinedPowerPoolAlphaPerformance',
+    label: 'Combined Power Pool Alpha Performance',
+    shortLabel: 'Power Pool',
+  },
+  {
+    key: 'combinedOsmosisPerformance',
+    label: 'Combined Osmosis Performance',
+    shortLabel: 'Osmosis',
+  },
 ]
 const METRIC_LABELS: Record<string, string> = {
   operatorCount: 'Operators',
@@ -352,9 +369,38 @@ const METRIC_LABELS: Record<string, string> = {
   maxSimulationStreak: 'Max Simulation Streak',
   completedReferrals: 'Completed Referrals',
 }
+const METRIC_SHORT_LABELS: Record<string, string> = {
+  operatorCount: 'Operators',
+  operatorAvg: 'Avg Ops/Alpha',
+  fieldCount: 'Datafields',
+  fieldAvg: 'Avg Fields/Alpha',
+  communityActivity: 'Community',
+  maxSimulationStreak: 'Max Streak',
+  completedReferrals: 'Referrals',
+}
+const TREND_COLORS = [
+  '#5BC0EB',
+  '#FDE74C',
+  '#BAFF29',
+  '#FE5F55',
+  '#56E39F',
+  '#52DEE5',
+  '#8D86C9',
+  '#C3423F',
+  '#59C9A5',
+  '#9BC53D',
+  '#EF6F6C',
+  '#92DCE5',
+  '#725AC1',
+]
 const countFormat = new Intl.NumberFormat()
 const formatCount = (number: number) => countFormat.format(number)
 const formatPerformance = (number: number) => number.toFixed(2)
+
+const metricColor = (metric: HistoryMetric, metrics: HistoryMetric[]) => {
+  const index = metrics.findIndex((candidate) => candidate.key === metric.key)
+  return TREND_COLORS[index % TREND_COLORS.length] ?? '#FFFFFF'
+}
 
 function recurringMetrics(history: ConsultantQuarter[]): HistoryMetric[] {
   const known = new Set(HISTORY_METRICS.map((metric) => metric.key))
@@ -369,6 +415,7 @@ function recurringMetrics(history: ConsultantQuarter[]): HistoryMetric[] {
     .map(([key]): HistoryMetric => ({
       key,
       label: METRIC_LABELS[key] ?? humanizeKey(key),
+      shortLabel: METRIC_SHORT_LABELS[key] ?? humanizeKey(key),
       count: /count|streak|referral/i.test(key),
     }))
     .toSorted((a, b) => a.label.localeCompare(b.label))
@@ -398,6 +445,8 @@ function ConsultantSummaryPanel({
     .toSorted((a, b) => (a.quarter?.startDate ?? '').localeCompare(b.quarter?.startDate ?? ''))
   const allValues = query.data ? consultantValueRows(query.data) : []
   const metrics = recurringMetrics(history)
+  const [hiddenMetrics, setHiddenMetrics] = useState<Set<string>>(() => new Set())
+  const visibleMetrics = metrics.filter((metric) => !hiddenMetrics.has(metric.key))
   return (
     <Panel
       title="Consultant Metrics"
@@ -420,11 +469,14 @@ function ConsultantSummaryPanel({
       ) : query.isError ? (
         <ErrorNotice error={query.error} title="Consultant metrics could not load" />
       ) : history.length ? (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
-          {metrics.map((metric) => (
-            <QuarterTrend key={metric.key} metric={metric} history={history} />
-          ))}
-        </div>
+        <QuarterHistoryChart
+          metrics={metrics}
+          visibleMetrics={visibleMetrics}
+          history={history}
+          onVisibleChange={(visible) =>
+            setHiddenMetrics(new Set(metrics.map((metric) => metric.key).filter((key) => !visible.includes(key))))
+          }
+        />
       ) : (
         <Empty title="No consultant metrics returned" />
       )}
@@ -508,24 +560,26 @@ const SUMMARY_COLUMNS: Column<ConsultantValueRow>[] = [
   },
 ]
 
-function QuarterTrend({
-  metric,
+function QuarterHistoryChart({
+  metrics,
+  visibleMetrics,
   history,
+  onVisibleChange,
 }: {
-  metric: HistoryMetric
+  metrics: HistoryMetric[]
+  visibleMetrics: HistoryMetric[]
   history: ConsultantQuarter[]
+  onVisibleChange: (keys: string[]) => void
 }) {
   const element = useRef<HTMLDivElement>(null)
-  const latest = history.at(-1)
-  const value = latest?.[metric.key]
-  const format = metric.count ? formatCount : formatPerformance
+  const visibleKeys = new Set(visibleMetrics.map((metric) => metric.key))
 
   useEffect(() => {
     const node = element.current
     if (!node) return
     const chart = baseChart(node)
     chart.applyOptions({
-      localization: { priceFormatter: format },
+      localization: { priceFormatter: (value: number) => value.toFixed(0) },
       timeScale: {
         tickMarkFormatter: (time: Time, type: TickMarkType) => {
           if (type !== TickMarkType.Month && type !== TickMarkType.Year) return ''
@@ -540,41 +594,84 @@ function QuarterTrend({
       handleScroll: false,
       handleScale: false,
     })
-    const series = chart.addSeries(LineSeries, {
-      color: color(metric.count ? 'color-status-running' : 'color-ink'),
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: true,
-      priceFormat: { type: 'custom', formatter: format },
-    })
-    const points = history.flatMap((quarter) => {
-      const startDate = quarter.quarter?.startDate
-      if (!startDate) return []
-      const point = { time: startDate as Time }
-      const amount = quarter[metric.key]
-      return typeof amount === 'number' ? [{ ...point, value: amount }] : [point]
-    })
-    series.setData(points)
-    if (!metric.count) series.createPriceLine(zeroLine())
+    for (const metric of visibleMetrics) {
+      const values = history.map((quarter) => {
+        const value = quarter[metric.key]
+        return typeof value === 'number' ? value : null
+      })
+      const finiteValues = values.filter((value): value is number => value !== null)
+      const low = Math.min(...finiteValues)
+      const high = Math.max(...finiteValues)
+      const series = chart.addSeries(LineSeries, {
+        color: metricColor(metric, metrics),
+        lineWidth: 3,
+        pointMarkersVisible: true,
+        pointMarkersRadius: 4,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      })
+      series.setData(
+        history.flatMap((quarter, index) => {
+          const startDate = quarter.quarter?.startDate
+          if (!startDate) return []
+          const time = startDate as Time
+          const value = values[index]
+          if (value === null || value === undefined) return [{ time }]
+          const relative = high === low ? 50 : ((value - low) / (high - low)) * 100
+          return [{ time, value: relative }]
+        }),
+      )
+    }
     chart.timeScale().fitContent()
     return () => chart.remove()
-  }, [format, history, metric.count, metric.key])
+  }, [history, metrics, visibleMetrics])
 
   return (
-    <section className="min-w-0 rounded-md border border-hairline bg-surface-2 px-3 pt-3">
-      <header className="flex min-h-10 items-start justify-between gap-2">
-        <h3 className="text-body-compact font-medium text-ink-subtle">{metric.label}</h3>
-        <span className="num shrink-0 text-title font-semibold text-ink">
-          {typeof value === 'number' ? format(value) : '—'}
-        </span>
-      </header>
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap gap-1.5">
+        <Chips
+          items={metrics.map((metric) => {
+            const latest = [...history].reverse().find((quarter) => typeof quarter[metric.key] === 'number')
+            const value = latest?.[metric.key]
+            const formatted =
+              typeof value === 'number'
+                ? metric.count
+                  ? formatCount(value)
+                  : formatPerformance(value)
+                : '—'
+            return {
+              value: metric.key,
+              title: `${metric.label}: ${formatted}`,
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: metricColor(metric, metrics) }}
+                  />
+                  {metric.shortLabel}
+                  <span className="num text-ink-subtle">{formatted}</span>
+                </span>
+              ),
+            }
+          })}
+          value={visibleMetrics.map((metric) => metric.key)}
+          onChange={onVisibleChange}
+          label="Visible consultant metrics"
+        />
+      </div>
+      <p className="text-body-compact text-ink-subtle">
+        Each line is scaled independently from 0 to 100 across available quarters; legend values show
+        the original metric.
+      </p>
       <div
         ref={element}
         role="img"
-        aria-label={`${metric.label} by quarter`}
-        className="h-36 w-full min-w-0"
+        aria-label={`Quarterly trends for ${visibleMetrics.map((metric) => metric.label).join(', ')}`}
+        className="h-[26rem] w-full min-w-0"
       />
-    </section>
+      {visibleKeys.size === 0 && <Empty title="Turn on a metric to show its trend" />}
+    </div>
   )
 }
 

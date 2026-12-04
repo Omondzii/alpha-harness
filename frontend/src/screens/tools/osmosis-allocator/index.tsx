@@ -15,15 +15,22 @@ import {
   Page,
   PageHeader,
   Panel,
+  Segmented,
   Skeleton,
 } from '@/ui/kit'
 import { Confirm, Select } from '@/ui/overlay'
 import { type Column, DataTable } from '@/ui/table'
 import { type OsmosisCandidate, type OsmosisScope, osmosisAllocator } from './api'
+import { type OsmosisCandidateView, useOsmosisReview } from './state'
 
 const SCOPE_TARGET = 100_000
 const ALPHAS_PER_SCOPE = 10
+const MAX_RECOMMENDED_CANDIDATES = 40
 const MIN_SCOPES = 3
+const CANDIDATE_VIEWS: { value: OsmosisCandidateView; label: string }[] = [
+  { value: 'shortlist', label: 'Shortlist' },
+  { value: 'all', label: 'All submitted' },
+]
 
 type ScopePlanRow = OsmosisScope & {
   activeCount: number
@@ -43,17 +50,12 @@ function uniqueFields(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
 }
 
 function recommendationReason(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
-  const raw = candidate.sharpe
-  const constrained = candidate.investabilitySharpe
   const unique = uniqueFields(candidate, rows)
-  if (raw !== null && raw > 0 && constrained !== null && constrained <= raw * 0.4 && !unique)
-    return 'Investability Sharpe drops by at least 60%'
+  if (hasSevereDrop(candidate) && !unique) return 'Investability Sharpe drops by at least 60%'
   if ((candidate.turnover ?? 0) > 0.2)
-    return constrained === null ||
-      constrained <= 0 ||
-      (raw !== null && constrained <= raw * 0.4 && !unique)
-      ? 'Over 20% turnover without robust constrained Sharpe; manual review'
-      : 'Robust constrained Sharpe; review >20% turnover costs'
+    return isRobustHighTurnover(candidate)
+      ? 'Robust constrained Sharpe; review >20% turnover costs'
+      : 'Over 20% turnover without robust constrained Sharpe; manual review'
   if (scoreOf(candidate) <= 0) return 'No positive available Sharpe'
   if (candidate.investabilitySharpe === null)
     return 'Ranked by gross Sharpe; constrained Sharpe unavailable'
@@ -109,16 +111,12 @@ function recommendationQuality(candidate: OsmosisCandidate) {
 
 function recommendAlphas(rows: OsmosisCandidate[]) {
   const eligible = rows.filter((candidate) => {
-    const unique = uniqueFields(candidate, rows)
-    return (
-      scoreOf(candidate) > 0 &&
-      (!hasSevereDrop(candidate) || unique) &&
-      ((candidate.turnover ?? 0) <= 0.2 || isRobustHighTurnover(candidate))
-    )
+    const grossSharpe = candidate.sharpe
+    return grossSharpe !== null ? grossSharpe > 0 : scoreOf(candidate) > 0
   })
   const selected: OsmosisCandidate[] = []
   const remaining = [...eligible]
-  while (selected.length < ALPHAS_PER_SCOPE && remaining.length) {
+  while (selected.length < MAX_RECOMMENDED_CANDIDATES && remaining.length) {
     remaining.sort((a, b) => {
       const aDiversity =
         selected.length === 0 ? 0 : Math.max(...selected.map((chosen) => similarity(a, chosen)))
@@ -135,14 +133,14 @@ function recommendAlphas(rows: OsmosisCandidate[]) {
     const next = remaining.shift()
     if (next) selected.push(next)
   }
-  if (selected.length < ALPHAS_PER_SCOPE) {
+  if (selected.length < MAX_RECOMMENDED_CANDIDATES) {
     const fallback = rows
       .filter((candidate) => !selected.some((chosen) => chosen.alphaId === candidate.alphaId))
       .toSorted(
         (a, b) =>
           recommendationQuality(b) - recommendationQuality(a) || a.alphaId.localeCompare(b.alphaId),
       )
-    selected.push(...fallback.slice(0, ALPHAS_PER_SCOPE - selected.length))
+    selected.push(...fallback.slice(0, MAX_RECOMMENDED_CANDIDATES - selected.length))
   }
   return selected
 }
@@ -178,21 +176,21 @@ function splitBySharpe(selected: OsmosisCandidate[]) {
 
 export function OsmosisAllocatorScreen() {
   const client = useQueryClient()
+  const review = useOsmosisReview()
   const scopeSummary = useQuery({
     queryKey: ['osmosis-scopes'],
     queryFn: () => osmosisAllocator.allocations(),
     staleTime: 60_000,
     retry: false,
   })
-  const [scopeKey, setScopeKey] = useState('')
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
-  const [draft, setDraft] = useState<Record<string, number>>({})
   const [candidateCache, setCandidateCache] = useState<Record<string, OsmosisCandidate[]>>({})
   const [loadedScopes, setLoadedScopes] = useState<ReadonlySet<string>>(new Set())
   const [confirmOpen, setConfirmOpen] = useState(false)
   const scopes = scopeSummary.data?.scopes ?? []
-  const selectedScopeKey = scopes.some((scope) => keyOf(scope.region, scope.delay) === scopeKey)
-    ? scopeKey
+  const selectedScopeKey = scopes.some(
+    (scope) => keyOf(scope.region, scope.delay) === review.activeScopeKey,
+  )
+    ? review.activeScopeKey
     : keyOf(scopes[0]?.region ?? 'USA', scopes[0]?.delay ?? 1)
   const [selectedRegion, selectedDelay] = selectedScopeKey.split('|')
   const allocation = useQuery({
@@ -204,7 +202,15 @@ export function OsmosisAllocatorScreen() {
   })
   const candidates = Object.values(candidateCache).flat()
   const scopeCandidates = candidateCache[selectedScopeKey] ?? []
+  const shortlistIds = review.shortlistedByScope[selectedScopeKey] ?? []
+  const shortlisted = new Set(shortlistIds)
+  const selectedIds = new Set(review.selectedByScope[selectedScopeKey] ?? [])
   const selectedInScope = scopeCandidates.filter((candidate) => selectedIds.has(candidate.alphaId))
+  const shortlistedCandidates = scopeCandidates.filter((candidate) =>
+    shortlisted.has(candidate.alphaId),
+  )
+  const view = review.viewByScope[selectedScopeKey] ?? (shortlistIds.length ? 'shortlist' : 'all')
+  const visibleCandidates = view === 'shortlist' ? shortlistedCandidates : scopeCandidates
 
   useEffect(() => {
     if (!allocation.data) return
@@ -213,21 +219,16 @@ export function OsmosisAllocatorScreen() {
       [selectedScopeKey]: allocation.data.candidates,
     }))
     setLoadedScopes((current) => new Set(current).add(selectedScopeKey))
-    setDraft((current) => {
-      const next = { ...current }
-      for (const candidate of allocation.data.candidates) {
-        if (!(candidate.alphaId in next)) next[candidate.alphaId] = candidate.osmosisPoints
-      }
-      return next
-    })
-    setSelectedIds((current) => {
-      const next = new Set(current)
-      for (const candidate of allocation.data.candidates) {
-        if (candidate.osmosisPoints > 0) next.add(candidate.alphaId)
-      }
-      return next
-    })
-  }, [allocation.data, selectedScopeKey])
+    review.initializeScope(
+      selectedScopeKey,
+      allocation.data.candidates
+        .filter((candidate) => candidate.osmosisPoints > 0)
+        .map((candidate) => candidate.alphaId),
+      Object.fromEntries(
+        allocation.data.candidates.map((candidate) => [candidate.alphaId, candidate.osmosisPoints]),
+      ),
+    )
+  }, [allocation.data, selectedScopeKey, review])
 
   const scopeStates = useMemo(() => {
     return scopes.map((scope) => {
@@ -243,28 +244,32 @@ export function OsmosisAllocatorScreen() {
             (scope.alphas === ALPHAS_PER_SCOPE && scope.pointsAllocated === SCOPE_TARGET),
         }
       }
-      const active = rows.filter((candidate) => (draft[candidate.alphaId] ?? 0) > 0)
-      const points = active.reduce((sum, candidate) => sum + (draft[candidate.alphaId] ?? 0), 0)
+      const active = rows.filter((candidate) => (review.draftPoints[candidate.alphaId] ?? 0) > 0)
+      const points = active.reduce(
+        (sum, candidate) => sum + (review.draftPoints[candidate.alphaId] ?? 0),
+        0,
+      )
       const valid =
         active.length === 0 || (active.length === ALPHAS_PER_SCOPE && points === SCOPE_TARGET)
       return { ...scope, activeCount: active.length, draftPoints: points, valid }
     })
-  }, [candidateCache, draft, loadedScopes, scopes])
+  }, [candidateCache, loadedScopes, review.draftPoints, scopes])
   const activeScopes = scopeStates.filter((scope) => scope.activeCount > 0)
   const invalidScopes = activeScopes.filter((scope) => !scope.valid)
   const unknownPoints = candidates.some((candidate) => !candidate.pointsReported)
   const invalidPointValues = candidates.some((candidate) => {
-    const value = draft[candidate.alphaId] ?? 0
+    const value = review.draftPoints[candidate.alphaId] ?? 0
     return !Number.isInteger(value) || value < 0 || value > SCOPE_TARGET
   })
   const updates = candidates.filter(
-    (candidate) => (draft[candidate.alphaId] ?? 0) !== candidate.osmosisPoints,
+    (candidate) => (review.draftPoints[candidate.alphaId] ?? 0) !== candidate.osmosisPoints,
   )
   const planValid =
     activeScopes.length >= MIN_SCOPES &&
     invalidScopes.length === 0 &&
     !unknownPoints &&
-    !invalidPointValues
+    !invalidPointValues &&
+    activeScopes.every((scope) => scope.activeCount === ALPHAS_PER_SCOPE)
   const scopeColumns: Column<ScopePlanRow>[] = [
     {
       key: 'scope',
@@ -307,7 +312,10 @@ export function OsmosisAllocatorScreen() {
       const failed: { alphaId: string; message: string }[] = []
       for (const candidate of updates) {
         try {
-          await osmosisAllocator.setPoints(candidate.alphaId, draft[candidate.alphaId] ?? 0)
+          await osmosisAllocator.setPoints(
+            candidate.alphaId,
+            review.draftPoints[candidate.alphaId] ?? 0,
+          )
           applied.push(candidate.alphaId)
         } catch (error) {
           failed.push({ alphaId: candidate.alphaId, message: errorMessage(error) })
@@ -327,7 +335,7 @@ export function OsmosisAllocatorScreen() {
                 appliedIds.has(candidate.alphaId)
                   ? {
                       ...candidate,
-                      osmosisPoints: draft[candidate.alphaId] ?? 0,
+                      osmosisPoints: review.draftPoints[candidate.alphaId] ?? 0,
                       pointsReported: true,
                     }
                   : candidate,
@@ -362,6 +370,16 @@ export function OsmosisAllocatorScreen() {
         >
           {candidate.name || candidate.alphaId}
         </a>
+      ),
+    },
+    {
+      key: 'expression',
+      header: 'Expression',
+      width: 'minmax(260px,2fr)',
+      cell: (candidate) => (
+        <code className="num block truncate text-ink-subtle" title={candidate.expression ?? ''}>
+          {candidate.expression || '—'}
+        </code>
       ),
     },
     { key: 'type', header: 'Type', width: '90px', cell: (candidate) => candidate.type ?? '—' },
@@ -423,7 +441,34 @@ export function OsmosisAllocatorScreen() {
       key: 'reason',
       header: 'Recommendation evidence',
       width: 'minmax(210px,1.3fr)',
-      cell: (candidate) => recommendationReason(candidate, scopeCandidates),
+      cell: (candidate) =>
+        shortlisted.has(candidate.alphaId)
+          ? `Candidate · ${recommendationReason(candidate, scopeCandidates)}`
+          : recommendationReason(candidate, scopeCandidates),
+    },
+    {
+      key: 'shortlist',
+      header: 'Review mark',
+      width: '110px',
+      cell: (candidate) => (
+        <Button
+          size="sm"
+          variant={shortlisted.has(candidate.alphaId) ? 'secondary' : 'ghost'}
+          aria-label={`${shortlisted.has(candidate.alphaId) ? 'Remove' : 'Mark'} ${candidate.alphaId} ${shortlisted.has(candidate.alphaId) ? 'from' : 'for'} Osmosis review`}
+          onClick={() =>
+            review.setShortlisted(
+              selectedScopeKey,
+              candidate.alphaId,
+              !shortlisted.has(candidate.alphaId),
+            )
+          }
+          disabled={
+            !shortlisted.has(candidate.alphaId) && shortlistIds.length >= MAX_RECOMMENDED_CANDIDATES
+          }
+        >
+          {shortlisted.has(candidate.alphaId) ? 'Remove mark' : 'Mark'}
+        </Button>
+      ),
     },
     {
       key: 'categories',
@@ -465,12 +510,12 @@ export function OsmosisAllocatorScreen() {
           step={1}
           disabled={!candidate.pointsReported}
           className="h-7 text-right"
-          value={draft[candidate.alphaId] ?? 0}
+          value={review.draftPoints[candidate.alphaId] ?? 0}
           onChange={(event) =>
-            setDraft((current) => ({
-              ...current,
-              [candidate.alphaId]: event.target.value === '' ? 0 : Number(event.target.value),
-            }))
+            review.setPoints(
+              candidate.alphaId,
+              event.target.value === '' ? 0 : Number(event.target.value),
+            )
           }
         />
       ),
@@ -479,24 +524,16 @@ export function OsmosisAllocatorScreen() {
 
   const recommend = () => {
     const suggested = recommendAlphas(scopeCandidates)
-    const scopeIds = new Set(scopeCandidates.map((candidate) => candidate.alphaId))
-    setSelectedIds(
-      (current) =>
-        new Set([
-          ...[...current].filter((alphaId) => !scopeIds.has(alphaId)),
-          ...suggested.map((candidate) => candidate.alphaId),
-        ]),
+    review.recommend(
+      selectedScopeKey,
+      suggested.map((candidate) => candidate.alphaId),
     )
   }
 
   const stageScope = (split: Record<string, number> | null) => {
     if (!split) return
-    setDraft((current) => ({
-      ...current,
-      ...Object.fromEntries(
-        scopeCandidates.map((candidate) => [candidate.alphaId, split[candidate.alphaId] ?? 0]),
-      ),
-    }))
+    for (const candidate of scopeCandidates)
+      review.setPoints(candidate.alphaId, split[candidate.alphaId] ?? 0)
   }
 
   return (
@@ -541,13 +578,13 @@ export function OsmosisAllocatorScreen() {
 
           <Panel
             title="Alpha allocation"
-            description="The recommendation picks exactly 10 from this scope: it greedily ranks investability Sharpe (gross Sharpe fallback), turnover, drawdown, and pool-level correlation, then penalizes pairwise overlap in fields, operators, categories, type, and neutralization. Severe investability drops are excluded unless the signal is unique; robust high-turnover candidates remain eligible. If fewer than 10 pass these screens, remaining slots use the next highest-quality candidates and are flagged for review. Point weights are separate and need only total 100,000. This view does not rerun out-of-sample, MaxTradeOn, or SuperAlpha simulations."
+            description="Stage 1 finds up to 40 candidates from all submitted Alphas in this scope. It favors positive gross Sharpe, investability Sharpe, lower turnover, drawdown, and pool-level correlation, then penalizes overlap in fields, operators, categories, type, and neutralization. Stage 2 is your manual review of formulas and signal uniqueness: mark and remove candidates, then select exactly 10. After rerunning Alphas elsewhere, return to this saved shortlist and refresh metrics before allocation. Investability-drop and turnover screens, pairwise PnL/correlation review, MaxTradeOn reruns, and SuperAlpha simulations are later steps; none run here."
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 <Select
                   label="Allocation scope"
                   value={selectedScopeKey || null}
-                  onChange={setScopeKey}
+                  onChange={review.setActiveScope}
                   items={scopes.map((scope) => ({
                     value: keyOf(scope.region, scope.delay),
                     label: `${labelOf(scope.region, scope.delay)} · ${fmt.int(scope.pointsAllocated)} pts · ${fmt.int(scope.alphas)} alphas`,
@@ -556,10 +593,18 @@ export function OsmosisAllocatorScreen() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={scopeCandidates.length < ALPHAS_PER_SCOPE}
+                  disabled={!scopeCandidates.length}
                   onClick={recommend}
                 >
-                  Recommend 10 diversified
+                  Find diverse candidates
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={allocation.isFetching}
+                  onClick={() => void allocation.refetch()}
+                >
+                  Refresh metrics
                 </Button>
                 <Button
                   size="sm"
@@ -593,30 +638,49 @@ export function OsmosisAllocatorScreen() {
                     submitted Alpha pool.
                   </Notice>
                 )}
+                <Segmented
+                  label="Osmosis candidate view"
+                  items={CANDIDATE_VIEWS}
+                  value={view}
+                  onChange={(next) => review.setView(selectedScopeKey, next)}
+                />
+                {shortlistIds.length > 0 && (
+                  <Notice
+                    tone="info"
+                    title={`${fmt.int(shortlistedCandidates.length)} marked candidates`}
+                  >
+                    Your shortlist is saved in this browser. Review the marked rows, remove weak
+                    candidates, then select exactly {ALPHAS_PER_SCOPE} for allocation.
+                  </Notice>
+                )}
                 <p className="text-body-compact text-ink-subtle">
-                  {fmt.int(selectedInScope.length)} of {ALPHAS_PER_SCOPE} selected · Exactly
-                  {` ${ALPHAS_PER_SCOPE} `}Alphas share the total; point amounts may differ.
+                  {view === 'shortlist'
+                    ? `${fmt.int(shortlistedCandidates.length)} shortlisted`
+                    : `${fmt.int(scopeCandidates.length)} submitted Alphas`}
+                  {view === 'shortlist' &&
+                    ` · ${fmt.int(selectedInScope.length)} of ${ALPHAS_PER_SCOPE} selected for allocation`}
                 </p>
                 <DataTable
-                  rows={scopeCandidates}
+                  rows={visibleCandidates}
                   columns={columns}
                   rowKey={(candidate) => candidate.alphaId}
-                  selected={selectedIds}
-                  onSelect={(alphaId, selected) =>
-                    setSelectedIds((current) => {
-                      const next = new Set(current)
-                      if (selected) {
-                        const selectedCount = scopeCandidates.filter((candidate) =>
-                          next.has(candidate.alphaId),
-                        ).length
-                        if (selectedCount >= ALPHAS_PER_SCOPE) {
-                          toast.warning(`A scope can contain exactly ${ALPHAS_PER_SCOPE} alphas.`)
-                          return current
-                        }
-                        next.add(alphaId)
-                      } else next.delete(alphaId)
-                      return next
-                    })
+                  {...(view === 'shortlist'
+                    ? {
+                        selected: selectedIds,
+                        onSelect: (alphaId: string, selected: boolean) => {
+                          const selectedCount = selectedInScope.length
+                          if (selected && selectedCount >= ALPHAS_PER_SCOPE) {
+                            toast.warning(`A scope can contain exactly ${ALPHAS_PER_SCOPE} alphas.`)
+                            return
+                          }
+                          review.setSelected(selectedScopeKey, alphaId, selected)
+                        },
+                      }
+                    : {})}
+                  empty={
+                    view === 'shortlist'
+                      ? 'No candidates marked. Find candidates or mark them from All submitted.'
+                      : 'No submitted Alphas in this scope.'
                   }
                   label={`${selectedScopeKey} submitted alphas for Osmosis allocation`}
                   maxHeight="58vh"

@@ -11,6 +11,7 @@ export interface OsmosisScope {
 export interface OsmosisCandidate {
   alphaId: string
   name: string | null
+  expression: string | null
   type: string | null
   status: string | null
   region: string

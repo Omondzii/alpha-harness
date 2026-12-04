@@ -27,6 +27,7 @@ class OsmosisScope(Out):
 class OsmosisCandidate(Out):
     alpha_id: str
     name: str | None
+    expression: str | None
     type: str | None
     status: str | None
     region: str
@@ -144,6 +145,7 @@ async def allocations(
                     OsmosisCandidate(
                         alpha_id=alpha_id,
                         name=raw.get("name"),
+                        expression=expression if isinstance(expression, str) else None,
                         type=raw.get("type"),
                         status=raw.get("status"),
                         region=alpha_region,

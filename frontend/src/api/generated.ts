@@ -4185,6 +4185,8 @@ export interface components {
             delay: number;
             /** Drawdown */
             drawdown: number | null;
+            /** Expression */
+            expression: string | null;
             /** Investabilitysharpe */
             investabilitySharpe: number | null;
             /** Name */

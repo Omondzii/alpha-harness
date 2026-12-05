@@ -25,6 +25,8 @@ export interface OsmosisStage2Job {
   runId: string
   status: OsmosisStage2JobStatus
   alphaIds: string[]
+  cores: number
+  simulationTask: string | null
   currentIndex: number
   message: string | null
 }
@@ -43,7 +45,7 @@ interface OsmosisReview {
   draftPoints: Record<string, number>
   setActiveScope: (scope: string) => void
   setStage: (scope: string, stage: OsmosisReviewStage) => void
-  startStage2: (scope: string, alphaIds: string[]) => void
+  startStage2: (scope: string, alphaIds: string[], cores: number) => void
   updateStage2Job: (scope: string, update: Partial<OsmosisStage2Job>) => void
   updateStage2Run: (
     scope: string,
@@ -62,7 +64,7 @@ interface OsmosisReview {
     alphaIds: string[],
     initialPoints: Record<string, number>,
   ) => void
-  recommend: (scope: string, alphaIds: string[]) => void
+  includeCandidates: (scope: string, alphaIds: string[]) => void
   setShortlisted: (scope: string, alphaId: string, marked: boolean) => void
   setSelected: (scope: string, alphaId: string, selected: boolean) => void
   setView: (scope: string, view: OsmosisCandidateView) => void
@@ -89,7 +91,7 @@ export const useOsmosisReview = create<OsmosisReview>()(
         set((state) => ({
           stageByScope: { ...state.stageByScope, [scope]: stage },
         })),
-      startStage2: (scope, alphaIds) =>
+      startStage2: (scope, alphaIds, cores) =>
         set((state) => {
           const runId = crypto.randomUUID()
           const scopeRuns = { ...(state.stage2RunsByScope[scope] ?? {}) }
@@ -116,6 +118,8 @@ export const useOsmosisReview = create<OsmosisReview>()(
                 runId,
                 status: 'running',
                 alphaIds,
+                cores,
+                simulationTask: null,
                 currentIndex: 0,
                 message: null,
               },
@@ -182,10 +186,11 @@ export const useOsmosisReview = create<OsmosisReview>()(
             draftPoints: initializeDraft ? draftPoints : state.draftPoints,
           }
         }),
-      recommend: (scope, alphaIds) =>
+      includeCandidates: (scope, alphaIds) =>
         set((state) => ({
           shortlistedByScope: { ...state.shortlistedByScope, [scope]: alphaIds },
-          selectedByScope: { ...state.selectedByScope, [scope]: [] },
+          selectedByScope: { ...state.selectedByScope, [scope]: alphaIds },
+          recommendedByScope: { ...state.recommendedByScope, [scope]: alphaIds },
           viewByScope: { ...state.viewByScope, [scope]: 'shortlist' },
         })),
       setShortlisted: (scope, alphaId, marked) =>

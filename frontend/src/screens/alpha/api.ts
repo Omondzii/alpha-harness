@@ -27,6 +27,7 @@ export type CorrelationKind = 'self' | 'power-pool' | 'prod'
 export type FocusSimulationInput = {
   mode: 'FULL' | 'QUICK'
   reserveCore: boolean
+  task?: string
   settings: Record<string, unknown>
 } & ({ regular: string } | { selection: string; combo: string })
 
@@ -54,14 +55,17 @@ export const notApplicable = (error: unknown) =>
   error instanceof ApiError && [410, 412].includes(Number(error.body['platformStatus']))
 
 export const alpha = {
-  preview: (alphaId: string) =>
-    http.get<AlphaInfo>(`/api/alphas/${id(alphaId)}/preview`),
+  preview: (alphaId: string) => http.get<AlphaInfo>(`/api/alphas/${id(alphaId)}/preview`),
   page: (alphaId: string, refresh = false) =>
     http.get<AlphaView>(`/api/alphas/${id(alphaId)}/page${qs({ refresh: refresh || null })}`),
   save: (alphaId: string, body: AlphaProperties) =>
     http.patch<AlphaInfo>(`/api/alphas/${id(alphaId)}`, body),
   simulate: (alphaId: string, body: FocusSimulationInput) =>
     http.post<FocusSimulationAccepted>(`/api/alphas/${id(alphaId)}/simulate`, body),
+  createStage2Task: (cores: number) =>
+    http.post<{ task: string }>('/api/alphas/stage2-task', { cores }),
+  releaseStage2Task: (task: string) =>
+    http.del<{ released: boolean }>(`/api/alphas/stage2-task/${encodeURIComponent(task)}`),
   simulation: (recordId: number) => http.get<SimulationRow>(`/api/simulations/records/${recordId}`),
   correlation: (alphaId: string, kind: CorrelationKind, mode: Read) =>
     http.get<Correlation>(`/api/alphas/${id(alphaId)}/correlations/${kind}${read(mode)}`),

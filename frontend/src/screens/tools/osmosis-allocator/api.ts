@@ -16,6 +16,7 @@ export interface OsmosisCandidate {
   status: string | null
   region: string
   delay: number
+  dateSubmitted: string | null
   universe: string | null
   osmosisPoints: number
   pointsReported: boolean
@@ -37,8 +38,10 @@ export interface OsmosisAllocations {
 }
 
 export const osmosisAllocator = {
-  allocations: (region?: string, delay?: number) =>
-    http.get<OsmosisAllocations>(`/api/consultant/allocations${qs({ region, delay })}`),
+  allocations: (region?: string, delay?: number, submittedAfter?: string) =>
+    http.get<OsmosisAllocations>(
+      `/api/consultant/allocations${qs({ region, delay, submitted_after: submittedAfter })}`,
+    ),
   setPoints: (alphaId: string, points: number) =>
     http.patch<{ alphaId: string; osmosisPoints: number }>(
       `/api/consultant/allocations/${encodeURIComponent(alphaId)}`,

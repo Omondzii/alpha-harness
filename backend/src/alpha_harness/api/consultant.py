@@ -1,6 +1,7 @@
 """Consultant metrics and Osmosis allocation support for the authenticated account."""
 
 import asyncio
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -32,6 +33,7 @@ class OsmosisCandidate(Out):
     status: str | None
     region: str
     delay: int
+    date_submitted: str | None
     universe: str | None
     osmosis_points: int
     points_reported: bool
@@ -74,6 +76,7 @@ async def allocations(
     state: State,
     region: str | None = Query(default=None),
     delay: int | None = Query(default=None, ge=0),
+    submitted_after: date | None = Query(default=None),
 ) -> OsmosisAllocations:
     """Read scope totals, or a single scope's submitted Alpha assignments from BRAIN.
 
@@ -150,6 +153,7 @@ async def allocations(
                         status=raw.get("status"),
                         region=alpha_region,
                         delay=int(alpha_delay),
+                        date_submitted=raw.get("dateSubmitted"),
                         universe=settings.get("universe") or raw.get("universe"),
                         neutralization=settings.get("neutralization"),
                         osmosis_points=int(points_value) if points_reported else 0,
@@ -174,14 +178,26 @@ async def allocations(
                 )
             offset += len(raw_rows)
 
-    series = await state.alphas.series([candidate.alpha_id for candidate in candidates])
-    meta = await state.alphas.by_ids([candidate.alpha_id for candidate in candidates])
-    correlations = await asyncio.to_thread(
-        portfolio.highest_correlations,
-        series,
-        meta,
-        [candidate.alpha_id for candidate in candidates],
-    )
+    correlation_candidates = [
+        candidate
+        for candidate in candidates
+        if submitted_after is None
+        or (
+            candidate.date_submitted is not None
+            and candidate.date_submitted[:10] >= submitted_after.isoformat()
+        )
+    ]
+    correlation_ids = [candidate.alpha_id for candidate in correlation_candidates]
+    correlations: dict[str, float | None] = {}
+    if correlation_ids:
+        series = await state.alphas.series(correlation_ids)
+        meta = await state.alphas.by_ids(correlation_ids)
+        correlations = await asyncio.to_thread(
+            portfolio.highest_correlations,
+            series,
+            meta,
+            correlation_ids,
+        )
     candidates = [
         candidate.model_copy(update={"correlation": correlations.get(candidate.alpha_id)})
         for candidate in candidates

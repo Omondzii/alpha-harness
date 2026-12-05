@@ -18,6 +18,7 @@ import { auth } from '@/api/core'
 import { errorMessage } from '@/api/http'
 import { fmt } from '@/lib/format'
 import { alpha as alphaApi } from '@/screens/alpha/api'
+import { payments } from '@/screens/payments/api'
 import { BRAIN_ALPHA_URL } from '@/screens/pool/api'
 import { portfolio } from '@/screens/portfolio/api'
 import {
@@ -47,7 +48,7 @@ const ACTIVE_SIMULATION_STATUSES = new Set(['QUEUED', 'PENDING', 'RUNNING'])
 const ACTIVE_STAGE2_JOBS = new Set<string>()
 const CANDIDATE_VIEWS: { value: OsmosisCandidateView; label: string }[] = [
   { value: 'shortlist', label: 'Shortlist' },
-  { value: 'all', label: 'All submitted' },
+  { value: 'all', label: 'All eligible' },
 ]
 
 type ScopePlanRow = OsmosisScope & {
@@ -67,8 +68,18 @@ function uniqueFields(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
   )
 }
 
+function uniqueDataset(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
+  return candidate.pyramids.some(
+    (pyramid) => rows.filter((other) => other.pyramids.includes(pyramid)).length === 1,
+  )
+}
+
+function uniqueSignal(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
+  return uniqueFields(candidate, rows) || uniqueDataset(candidate, rows)
+}
+
 function recommendationReason(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
-  const unique = uniqueFields(candidate, rows)
+  const unique = uniqueSignal(candidate, rows)
   if (hasSevereDrop(candidate) && !unique) return 'Investability Sharpe drops by at least 60%'
   if ((candidate.turnover ?? 0) > 0.2)
     return isRobustHighTurnover(candidate)
@@ -77,7 +88,7 @@ function recommendationReason(candidate: OsmosisCandidate, rows: OsmosisCandidat
   if (scoreOf(candidate) <= 0) return 'No positive available Sharpe'
   if (candidate.investabilitySharpe === null)
     return 'Ranked by gross Sharpe; constrained Sharpe unavailable'
-  return unique ? 'Unique data field in this scope' : 'Ranked by investability Sharpe'
+  return unique ? 'Unique dataset or field in this scope' : 'Ranked by investability Sharpe'
 }
 
 function hasSevereDrop(candidate: OsmosisCandidate) {
@@ -130,7 +141,12 @@ function recommendationQuality(candidate: OsmosisCandidate) {
 function recommendAlphas(rows: OsmosisCandidate[]) {
   const eligible = rows.filter((candidate) => {
     const grossSharpe = candidate.sharpe
-    return grossSharpe !== null ? grossSharpe > 0 : scoreOf(candidate) > 0
+    const positiveSharpe = grossSharpe !== null ? grossSharpe > 0 : scoreOf(candidate) > 0
+    return (
+      positiveSharpe &&
+      (!hasSevereDrop(candidate) || uniqueSignal(candidate, rows)) &&
+      ((candidate.turnover ?? 0) <= 0.2 || isRobustHighTurnover(candidate))
+    )
   })
   const selected: OsmosisCandidate[] = []
   const remaining = [...eligible]
@@ -150,15 +166,6 @@ function recommendAlphas(rows: OsmosisCandidate[]) {
     })
     const next = remaining.shift()
     if (next) selected.push(next)
-  }
-  if (selected.length < MAX_RECOMMENDED_CANDIDATES) {
-    const fallback = rows
-      .filter((candidate) => !selected.some((chosen) => chosen.alphaId === candidate.alphaId))
-      .toSorted(
-        (a, b) =>
-          recommendationQuality(b) - recommendationQuality(a) || a.alphaId.localeCompare(b.alphaId),
-      )
-    selected.push(...fallback.slice(0, MAX_RECOMMENDED_CANDIDATES - selected.length))
   }
   return selected
 }
@@ -243,12 +250,7 @@ function chooseBestTen(
       const quality = (item: (typeof eligible)[number]) => {
         const run = item.run
         if (!run) return Number.NEGATIVE_INFINITY
-        const uniqueSignal =
-          uniqueFields(item.candidate, candidates) ||
-          item.candidate.pyramids.some(
-            (pyramid) =>
-              candidates.filter((other) => other.pyramids.includes(pyramid)).length === 1,
-          )
+        const unique = uniqueSignal(item.candidate, candidates)
         const severeInvestabilityDrop =
           run.sharpe !== null &&
           run.sharpe > 0 &&
@@ -261,7 +263,7 @@ function chooseBestTen(
             : (run.turnover ?? 0) > 0.2
               ? 0.8
               : 1
-        const investabilityPenalty = severeInvestabilityDrop && !uniqueSignal ? 0.4 : 1
+        const investabilityPenalty = severeInvestabilityDrop && !unique ? 0.4 : 1
         const drawdownPenalty = 1 / (1 + Math.max(0, run.drawdown ?? 0) * 0.1)
         const resultAlphaId = run.resultAlphaId ?? ''
         const bestKnownCorrelation = selected
@@ -350,7 +352,25 @@ export function OsmosisAllocatorScreen() {
   const [loadedScopes, setLoadedScopes] = useState<ReadonlySet<string>>(new Set())
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [previewAlphaId, setPreviewAlphaId] = useState<string | null>(null)
+  const [stage2Cores, setStage2Cores] = useState(2)
   const scopes = scopeSummary.data?.scopes ?? []
+  const paymentHistory = useQuery({
+    queryKey: ['payments'],
+    queryFn: payments.overview,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+  const paymentStartDate = useMemo(() => {
+    const records = paymentHistory.data?.base.records ?? []
+    return records
+      .filter(
+        (record) =>
+          /^\d{4}-\d{2}-\d{2}$/.test(record.date) &&
+          (record.regularAlpha ?? 0) + (record.superAlpha ?? 0) > 0,
+      )
+      .map((record) => record.date)
+      .sort()[0]
+  }, [paymentHistory.data?.base.records])
   const defaultScope = scopes.toSorted((left, right) => right.alphas - left.alphas)[0]
   const selectedScopeKey = scopes.some(
     (scope) => keyOf(scope.region, scope.delay) === review.activeScopeKey,
@@ -358,34 +378,51 @@ export function OsmosisAllocatorScreen() {
     ? review.activeScopeKey
     : keyOf(defaultScope?.region ?? 'USA', defaultScope?.delay ?? 1)
   const [selectedRegion, selectedDelay] = selectedScopeKey.split('|')
+  const glbScope = selectedRegion === 'GLB'
   const allocation = useQuery({
-    queryKey: ['osmosis-candidates', selectedScopeKey],
-    queryFn: () => osmosisAllocator.allocations(selectedRegion, Number(selectedDelay)),
-    enabled: scopes.length > 0 && Boolean(selectedRegion && selectedDelay),
+    queryKey: ['osmosis-candidates', selectedScopeKey, paymentStartDate],
+    queryFn: () =>
+      osmosisAllocator.allocations(selectedRegion, Number(selectedDelay), paymentStartDate),
+    enabled: scopes.length > 0 && Boolean(selectedRegion && selectedDelay && paymentStartDate),
     staleTime: 60_000,
     retry: false,
   })
   const candidates = Object.values(candidateCache).flat()
   const scopeCandidates = candidateCache[selectedScopeKey] ?? []
+  const eligibleScopeCandidates = scopeCandidates.filter(
+    (candidate) =>
+      paymentStartDate &&
+      candidate.dateSubmitted &&
+      candidate.dateSubmitted.slice(0, 10) >= paymentStartDate,
+  )
   const shortlistIds = review.shortlistedByScope[selectedScopeKey] ?? []
+  const recommendedIds = review.recommendedByScope[selectedScopeKey] ?? []
   const shortlisted = new Set(shortlistIds)
   const selectedIds = new Set(review.selectedByScope[selectedScopeKey] ?? [])
-  const selectedInScope = scopeCandidates.filter((candidate) => selectedIds.has(candidate.alphaId))
-  const shortlistedCandidates = scopeCandidates.filter((candidate) =>
-    shortlisted.has(candidate.alphaId),
+  const selectedInScope = eligibleScopeCandidates.filter((candidate) =>
+    selectedIds.has(candidate.alphaId),
   )
+  const shortlistOrder = new Map(recommendedIds.map((alphaId, index) => [alphaId, index]))
+  const shortlistedCandidates = eligibleScopeCandidates
+    .filter((candidate) => shortlisted.has(candidate.alphaId))
+    .toSorted(
+      (left, right) =>
+        (shortlistOrder.get(left.alphaId) ?? Number.MAX_SAFE_INTEGER) -
+        (shortlistOrder.get(right.alphaId) ?? Number.MAX_SAFE_INTEGER),
+    )
   const stage2Selection = selectedInScope.filter((candidate) => shortlisted.has(candidate.alphaId))
   const selectedShortlistedCount = stage2Selection.length
   const stage2Job = review.stage2JobsByScope[selectedScopeKey]
   const stage2Runs = review.stage2RunsByScope[selectedScopeKey] ?? {}
-  const recommendedIds = review.recommendedByScope[selectedScopeKey] ?? []
   const stage2Correlations = review.stage2CorrelationsByScope[selectedScopeKey] ?? {}
   const stage2ComboSharpe = review.stage2ComboSharpeByScope[selectedScopeKey] ?? null
   const [runConfirmOpen, setRunConfirmOpen] = useState(false)
   const view = review.viewByScope[selectedScopeKey] ?? (shortlistIds.length ? 'shortlist' : 'all')
   const stage = review.stageByScope[selectedScopeKey] ?? 'review'
-  const visibleCandidates = view === 'shortlist' ? shortlistedCandidates : scopeCandidates
-  const previewCandidate = scopeCandidates.find((candidate) => candidate.alphaId === previewAlphaId)
+  const visibleCandidates = view === 'shortlist' ? shortlistedCandidates : eligibleScopeCandidates
+  const previewCandidate = eligibleScopeCandidates.find(
+    (candidate) => candidate.alphaId === previewAlphaId,
+  )
 
   useEffect(() => {
     if (!allocation.data) return
@@ -406,12 +443,35 @@ export function OsmosisAllocatorScreen() {
   }, [allocation.data, selectedScopeKey, review])
 
   useEffect(() => {
-    if (stage !== 'robustness' || stage2Job?.status !== 'running' || !stage2Job) return
+    if (!eligibleScopeCandidates.length) return
+    const currentShortlist = useOsmosisReview.getState().shortlistedByScope[selectedScopeKey]
+    if (currentShortlist !== undefined) return
+    const recommended = recommendAlphas(eligibleScopeCandidates).map(
+      (candidate) => candidate.alphaId,
+    )
+    review.includeCandidates(selectedScopeKey, recommended)
+  }, [eligibleScopeCandidates, selectedScopeKey, review])
+
+  useEffect(() => {
+    if (
+      stage !== 'robustness' ||
+      stage2Job?.status !== 'running' ||
+      !stage2Job ||
+      !paymentStartDate ||
+      !scopeCandidates.length
+    )
+      return
     const runId = stage2Job.runId
-    let index = stage2Job.currentIndex
     const jobKey = `${selectedScopeKey}:${runId}`
     if (ACTIVE_STAGE2_JOBS.has(jobKey)) return
     ACTIVE_STAGE2_JOBS.add(jobKey)
+    const savedRuns = useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey] ?? {}
+    let completedCount = stage2Job.alphaIds.filter((alphaId) => {
+      const saved = savedRuns[alphaId]?.findLast((run) => run.runId === runId)
+      return saved?.status === 'complete' || saved?.status === 'failed'
+    }).length
+    let nextIndex = 0
+    let taskId = stage2Job.simulationTask
 
     const updateRun = (alphaId: string, update: Partial<OsmosisStage2Run>) =>
       review.updateStage2Run(selectedScopeKey, alphaId, runId, update)
@@ -420,15 +480,17 @@ export function OsmosisAllocatorScreen() {
     const advance = (message: string | null = null) => {
       const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
       if (!current || current.runId !== runId) return
+      completedCount += 1
       review.updateStage2Job(selectedScopeKey, {
-        currentIndex: index + 1,
+        currentIndex: completedCount,
         message: message ?? current.message,
       })
     }
 
-    const processStep = async () => {
+    const processStep = async (index: number) => {
       try {
         if (index >= stage2Job.alphaIds.length) {
+          if (taskId) await alphaApi.releaseStage2Task(taskId)
           const currentRuns = useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey] ?? {}
           const successful = stage2Job.alphaIds.flatMap((alphaId) => {
             const attempt = currentRuns[alphaId]?.findLast((run) => run.runId === runId)
@@ -577,6 +639,7 @@ export function OsmosisAllocatorScreen() {
               ? await alphaApi.simulate(alphaId, {
                   mode: 'FULL',
                   reserveCore: false,
+                  ...(taskId ? { task: taskId } : {}),
                   settings,
                   selection: source.alpha.selectionExpression ?? '',
                   combo: source.alpha.code ?? '',
@@ -584,6 +647,7 @@ export function OsmosisAllocatorScreen() {
               : await alphaApi.simulate(alphaId, {
                   mode: 'FULL',
                   reserveCore: false,
+                  ...(taskId ? { task: taskId } : {}),
                   settings,
                   regular: source.alpha.code ?? '',
                 })
@@ -637,40 +701,74 @@ export function OsmosisAllocatorScreen() {
         })
         advance()
       } catch (error) {
-        if (index < stage2Job.alphaIds.length) {
-          const alphaId = stage2Job.alphaIds[index]
-          if (alphaId) {
-            updateRun(alphaId, { status: 'failed', message: errorMessage(error) })
-            advance(errorMessage(error))
-          } else {
-            updateJob({ status: 'paused', message: errorMessage(error) })
-          }
+        const alphaId = stage2Job.alphaIds[index]
+        if (alphaId) {
+          updateRun(alphaId, { status: 'failed', message: errorMessage(error) })
+          advance(errorMessage(error))
         } else {
-          updateJob({
-            status: 'paused',
-            message: `Could not compare Stage 2 results: ${errorMessage(error)}`,
-          })
+          updateJob({ status: 'paused', message: errorMessage(error) })
         }
       }
     }
-    const process = async (): Promise<void> => {
-      await processStep()
+
+    const runWorkers = async () => {
+      if (!taskId) {
+        taskId = (await alphaApi.createStage2Task(stage2Job.cores || 2)).task
+        updateJob({ simulationTask: taskId })
+      }
+      const worker = async () => {
+        while (true) {
+          const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
+          if (!current || current.runId !== runId || current.status !== 'running') return
+          const index = nextIndex
+          nextIndex += 1
+          if (index >= stage2Job.alphaIds.length) return
+          const alphaId = stage2Job.alphaIds[index]
+          const attempt = alphaId
+            ? (
+                useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey]?.[alphaId] ?? []
+              ).findLast((run) => run.runId === runId)
+            : undefined
+          if (attempt?.status === 'complete' || attempt?.status === 'failed') continue
+          await processStep(index)
+        }
+      }
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.max(
+              1,
+              Math.floor(
+                Math.min(3, stage2Job.cores || 2) / (selectedScopeKey.startsWith('GLB|') ? 2 : 1),
+              ),
+            ),
+          },
+          worker,
+        ),
+      )
       const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
       if (
         current?.runId === runId &&
         current.status === 'running' &&
-        current.currentIndex > index
+        nextIndex >= stage2Job.alphaIds.length
       ) {
-        index = current.currentIndex
-        await process()
+        await processStep(stage2Job.alphaIds.length)
       }
     }
-    void process().finally(() => ACTIVE_STAGE2_JOBS.delete(jobKey))
+    void runWorkers()
+      .catch((error) =>
+        updateJob({
+          status: 'paused',
+          message: `Could not prepare the bounded Stage 2 simulation task: ${errorMessage(error)}`,
+        }),
+      )
+      .finally(() => ACTIVE_STAGE2_JOBS.delete(jobKey))
   }, [
     stage,
     stage2Job,
     selectedScopeKey,
     scopeCandidates,
+    paymentStartDate,
     review.setPointsMany,
     review.setRecommendedAlphas,
     review.setStage2Analysis,
@@ -907,8 +1005,8 @@ export function OsmosisAllocatorScreen() {
       width: 'minmax(210px,1.3fr)',
       cell: (candidate) =>
         shortlisted.has(candidate.alphaId)
-          ? `Candidate · ${recommendationReason(candidate, scopeCandidates)}`
-          : recommendationReason(candidate, scopeCandidates),
+          ? `Candidate · ${recommendationReason(candidate, eligibleScopeCandidates)}`
+          : recommendationReason(candidate, eligibleScopeCandidates),
     },
     {
       key: 'shortlist',
@@ -925,9 +1023,6 @@ export function OsmosisAllocatorScreen() {
               candidate.alphaId,
               !shortlisted.has(candidate.alphaId),
             )
-          }
-          disabled={
-            !shortlisted.has(candidate.alphaId) && shortlistIds.length >= MAX_RECOMMENDED_CANDIDATES
           }
         >
           {shortlisted.has(candidate.alphaId) ? 'Remove mark' : 'Mark'}
@@ -986,12 +1081,11 @@ export function OsmosisAllocatorScreen() {
     },
   ]
 
-  const recommend = () => {
-    const suggested = recommendAlphas(scopeCandidates)
-    review.recommend(
-      selectedScopeKey,
-      suggested.map((candidate) => candidate.alphaId),
+  const includeCandidates = () => {
+    const recommended = recommendAlphas(eligibleScopeCandidates).map(
+      (candidate) => candidate.alphaId,
     )
+    review.includeCandidates(selectedScopeKey, recommended)
   }
 
   const stageScope = (split: Record<string, number> | null) => {
@@ -1055,7 +1149,7 @@ export function OsmosisAllocatorScreen() {
             <>
               <Panel
                 title="Alpha allocation"
-                description="Review up to 40 diversified candidates per scope. Hover an Alpha for a quick preview, click to inspect its expression and metrics, and eliminate weak candidates from the shortlist. Select exactly 10 to proceed to Stage 2, where you can open individual Focused Simulations and review the remaining robustness checks."
+                description="Stage 1 includes every submitted Alpha from your first positive base-payment date onward. Preview candidates, eliminate the ones you do not want, and run Stage 2 on the remaining pool."
                 actions={
                   <div className="flex flex-wrap items-center gap-2">
                     <Select
@@ -1070,10 +1164,10 @@ export function OsmosisAllocatorScreen() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={!scopeCandidates.length}
-                      onClick={recommend}
+                      disabled={!eligibleScopeCandidates.length}
+                      onClick={includeCandidates}
                     >
-                      Find diverse candidates
+                      Re-select top 40 diverse Alphas
                     </Button>
                     <Button
                       size="sm"
@@ -1103,13 +1197,33 @@ export function OsmosisAllocatorScreen() {
                 }
                 bodyClassName="flex flex-col gap-3"
               >
-                {allocation.isPending ? (
+                {paymentStartDate && (
+                  <Notice tone="info" title={`Eligible from ${fmt.date(paymentStartDate)}`}>
+                    Only Alphas submitted on or after your first day with a positive base payment
+                    are included. The diversified top 40 are selected by default; remove any
+                    unwanted candidates manually before Stage 2.
+                  </Notice>
+                )}
+                {paymentHistory.isPending ? (
+                  <Skeleton className="h-48 w-full" label="Finding the first base-payment date" />
+                ) : paymentHistory.isError ? (
+                  <ErrorNotice
+                    error={paymentHistory.error}
+                    title="Base-payment history could not load"
+                  />
+                ) : !paymentStartDate ? (
+                  <Notice tone="warn" title="No positive base payment found">
+                    Stage 1 needs a first base-payment date to determine which submitted Alphas are
+                    eligible. No candidates are included until BRAIN returns a positive base-payment
+                    record.
+                  </Notice>
+                ) : allocation.isPending ? (
                   <Skeleton className="h-48 w-full" label={`Loading ${selectedScopeKey} alphas`} />
                 ) : allocation.isError ? (
                   <ErrorNotice error={allocation.error} title="Scope alphas could not load" />
-                ) : scopeCandidates.length ? (
+                ) : eligibleScopeCandidates.length ? (
                   <>
-                    {scopeCandidates.length < ALPHAS_PER_SCOPE && (
+                    {eligibleScopeCandidates.length < ALPHAS_PER_SCOPE && (
                       <Notice tone="warn" title="This scope has fewer than 10 submitted alphas">
                         The platform requirement cannot be met in this scope with the currently
                         loaded submitted Alpha pool.
@@ -1127,15 +1241,15 @@ export function OsmosisAllocatorScreen() {
                         title={`${fmt.int(shortlistedCandidates.length)} marked candidates`}
                       >
                         Your shortlist is saved in this browser. Review the marked rows, remove weak
-                        candidates, then select exactly {ALPHAS_PER_SCOPE} for allocation.
+                        candidates, then keep at least {ALPHAS_PER_SCOPE} selected for Stage 2.
                       </Notice>
                     )}
                     <p className="text-body-compact text-ink-subtle">
                       {view === 'shortlist'
                         ? `${fmt.int(shortlistedCandidates.length)} shortlisted`
-                        : `${fmt.int(scopeCandidates.length)} submitted Alphas`}
+                        : `${fmt.int(eligibleScopeCandidates.length)} eligible Alphas`}
                       {view === 'shortlist' &&
-                        ` · ${fmt.int(selectedInScope.length)} of ${ALPHAS_PER_SCOPE} selected for allocation`}
+                        ` · ${fmt.int(selectedInScope.length)} selected for Stage 2`}
                     </p>
                     <DataTable
                       rows={visibleCandidates}
@@ -1160,8 +1274,8 @@ export function OsmosisAllocatorScreen() {
                         : {})}
                       empty={
                         view === 'shortlist'
-                          ? 'No candidates marked. Find candidates or mark them from All submitted.'
-                          : 'No submitted Alphas in this scope.'
+                          ? 'No candidates are marked. Re-select the diverse top 40 or mark candidates from All eligible.'
+                          : 'No Alphas in this scope were submitted on or after the first base-payment date.'
                       }
                       label={`${selectedScopeKey} submitted alphas for Osmosis allocation`}
                       maxHeight="58vh"
@@ -1169,7 +1283,7 @@ export function OsmosisAllocatorScreen() {
                     />
                   </>
                 ) : (
-                  <Empty title="No submitted alphas in this scope" />
+                  <Empty title="No eligible Alphas in this scope" />
                 )}
               </Panel>
 
@@ -1206,7 +1320,7 @@ export function OsmosisAllocatorScreen() {
           ) : (
             <Panel
               title="Stage 2: Robustness simulations"
-              description={`Run ${stage2Selection.length} or more selected Alphas sequentially, compare their full MaxTradeOn results, then review the automatically selected best 10 and point split.`}
+              description={`Run ${stage2Selection.length} or more selected Alphas using a ${stage2Job?.cores || stage2Cores}-core task allocation, compare full MaxTradeOn results, then review the automatically selected best 10 and point split.`}
               actions={
                 <div className="flex flex-wrap gap-2">
                   {stage2Job?.status === 'running' ? (
@@ -1252,6 +1366,22 @@ export function OsmosisAllocatorScreen() {
               }
               bodyClassName="flex flex-col gap-4"
             >
+              <Select
+                label="Stage 2 core allocation"
+                value={String(
+                  stage2Job?.status === 'running' || stage2Job?.status === 'paused'
+                    ? stage2Job.cores || 2
+                    : stage2Cores,
+                )}
+                disabled={stage2Job?.status === 'running' || stage2Job?.status === 'paused'}
+                onChange={(value) => {
+                  if (value) setStage2Cores(Number(value))
+                }}
+                items={(glbScope ? [2, 3] : [1, 2, 3]).map((cores) => ({
+                  value: String(cores),
+                  label: `${cores} ${cores === 1 ? 'core' : 'cores'}`,
+                }))}
+              />
               <Notice
                 tone={
                   stage2Job?.status === 'paused' ||
@@ -1261,26 +1391,26 @@ export function OsmosisAllocatorScreen() {
                 }
                 title="Automatic simulation settings"
               >
-                Every selected Alpha runs one at a time in Full mode with MaxTradeOn enabled.
-                Results, record IDs, constrained metrics, after-cost Sharpe at 5 bps, and run status
-                are saved in this browser. Original BRAIN Alpha settings are not changed. After the
-                runs finish, the harness calculates pairwise PnL correlations and an equal-weight
+                Runs use a {stage2Job?.cores || stage2Cores}-core task allocation in Full mode with
+                MaxTradeOn enabled. Compatible regular Alpha requests can be packed into BRAIN
+                multi-simulation batches when your account has that permission. If Lend idle cores
+                is enabled in Settings, the scheduler may also lend Stage 2 spare cores. Results,
+                record IDs, constrained metrics, after-cost Sharpe at 5 bps, and run status are
+                saved in this browser. Original BRAIN Alpha settings are not changed. After the runs
+                finish, the harness calculates pairwise PnL correlations and an equal-weight
                 after-cost combo Sharpe, then stages a diversified best-10 allocation for approval.
                 {stage2Job?.message && ` ${stage2Job.message}`}
               </Notice>
               {stage2Job && (
                 <p className="text-body-compact text-ink-subtle" aria-live="polite">
                   {stage2Job.status === 'running'
-                    ? `Running Alpha ${Math.min(stage2Job.currentIndex + 1, stage2Job.alphaIds.length)} of ${fmt.int(stage2Job.alphaIds.length)} sequentially`
+                    ? `${fmt.int(stage2Job.currentIndex)} of ${fmt.int(stage2Job.alphaIds.length)} finished · ${stage2Job.cores}-core task allocation`
                     : stage2Job.status === 'paused'
-                      ? `Paused at ${fmt.int(stage2Job.currentIndex + 1)} of ${fmt.int(stage2Job.alphaIds.length)}`
+                      ? `Paused after ${fmt.int(stage2Job.currentIndex)} of ${fmt.int(stage2Job.alphaIds.length)} finished`
                       : `Run complete · ${fmt.int(stage2Job.alphaIds.length)} Alphas attempted`}
-                  {stage2Job.alphaIds[stage2Job.currentIndex] &&
-                    stage2Job.status === 'running' &&
-                    ` · Current: ${stage2Job.alphaIds[stage2Job.currentIndex]}`}
                 </p>
               )}
-              <Panel title="Sequential Alpha runs" bodyClassName="p-0">
+              <Panel title="Stage 2 Alpha runs" bodyClassName="p-0">
                 <DataTable
                   rows={
                     stage2Job
@@ -1526,20 +1656,22 @@ export function OsmosisAllocatorScreen() {
           <Confirm
             open={runConfirmOpen}
             onOpenChange={setRunConfirmOpen}
-            title={`Run ${fmt.int(stage2Selection.length)} Stage 2 simulations one by one?`}
-            confirmLabel="Run sequentially"
+            title={`Run ${fmt.int(stage2Selection.length)} Stage 2 simulations?`}
+            confirmLabel={`Run with ${stage2Cores} cores`}
             onConfirm={() => {
               review.startStage2(
                 selectedScopeKey,
                 stage2Selection.map((candidate) => candidate.alphaId),
+                stage2Cores,
               )
               setRunConfirmOpen(false)
             }}
           >
-            This queues Full simulations sequentially, with MaxTradeOn enabled and MaxPosition
-            disabled for a fair investability comparison. Simulation quota may be used for every
-            selected Alpha. Results and record IDs will be saved here; no Osmosis points are
-            submitted until you review and approve the final allocation.
+            This queues Full simulations with MaxTradeOn enabled and MaxPosition disabled for a fair
+            investability comparison. Up to {stage2Cores} simulations run concurrently; compatible
+            requests may be batched. Simulation quota may be used for every selected Alpha. Results
+            and record IDs will be saved here; no Osmosis points are submitted until you review and
+            approve the final allocation.
           </Confirm>
           <Dialog
             open={previewCandidate !== undefined}
@@ -1602,7 +1734,7 @@ export function OsmosisAllocatorScreen() {
                   </pre>
                 </div>
                 <p className="text-body-compact text-ink-subtle">
-                  {recommendationReason(previewCandidate, scopeCandidates)}
+                  {recommendationReason(previewCandidate, eligibleScopeCandidates)}
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <PreviewList label="Datasets / categories" values={previewCandidate.pyramids} />

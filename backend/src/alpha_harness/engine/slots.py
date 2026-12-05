@@ -404,15 +404,16 @@ class BatchEngine:
         return dropped
 
     async def disown_orphans(self) -> int:
-        """Cancel queued work whose task no longer exists. Returns how many.
+        """Cancel queued work whose study and enabled quota task no longer exist.
+
+        Returns how many.
 
         Queued rows outlive the task that made them — a study deleted, a crash between
         queueing and recording it — and nothing downstream notices. Dispatch selects on
         status alone, and :func:`allocate_slots` treats a task with no quota row as
         *unconstrained*, so orphaned work is sent as fast as the slots allow, spends the
-        day's quota, and produces Alphas no task will ever score. On screen it looks like
-        the app simulating on its own: an empty Tasks table, no cores assigned, and the
-        day's allowance draining anyway.
+        day's quota, and produces Alphas no task will ever score. Enabled quota tasks also
+        intentionally own bounded one-off work such as focused simulations and Osmosis Stage 2.
 
         Cancelled rather than skipped, because a row left QUEUED is invisible in a
         different way — it would sit in the backlog for good and the count would never
@@ -423,9 +424,12 @@ class BatchEngine:
                 update(SimulationRecord)
                 .where(
                     SimulationRecord.status == SimStatus.QUEUED,
-                    # The documented task for work nobody owns; it has no study by design.
+                    # Manual runs have no study; an enabled quota also owns bounded one-off work.
                     SimulationRecord.task != MANUAL_TASK,
                     SimulationRecord.task.not_in(select(Study.task)),
+                    SimulationRecord.task.not_in(
+                        select(TaskQuota.name).where(TaskQuota.enabled.is_(True))
+                    ),
                 )
                 .values(
                     status=SimStatus.CANCELLED,

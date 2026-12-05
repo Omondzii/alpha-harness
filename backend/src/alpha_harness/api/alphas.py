@@ -7,6 +7,7 @@ the user refreshes.
 """
 
 import asyncio
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -173,10 +174,21 @@ class FocusSimulationRequest(BaseModel):
 
     mode: Literal["FULL", "QUICK"] = "FULL"
     reserve_core: bool = True
+    task: str | None = Field(default=None, min_length=1, max_length=64)
     settings: dict[str, Any]
     regular: str | None = None
     selection: str | None = None
     combo: str | None = None
+
+
+class Stage2TaskRequest(BaseModel):
+    model_config = WIRE
+
+    cores: int = Field(ge=1, le=3)
+
+
+class Stage2TaskCreated(Out):
+    task: str
 
 
 class FocusSimulationAccepted(Out):
@@ -415,6 +427,25 @@ async def _lineage(state: State, alpha_id: str) -> AlphaLineage | None:
 
 # -- routes --------------------------------------------------------------------
 
+@router.post("/stage2-task", status_code=201)
+async def create_stage2_task(body: Stage2TaskRequest, state: State) -> Stage2TaskCreated:
+    """Create a bounded scheduler task for a Stage 2 batch of Alpha simulations."""
+    task = f"osmosis:{uuid.uuid4().hex}"
+    await state.engine.set_quota(task, body.cores)
+    return Stage2TaskCreated(task=task)
+
+
+@router.delete("/stage2-task/{task}")
+async def release_stage2_task(task: str, state: State) -> dict[str, bool]:
+    """Stop granting new scheduler slots to a finished Stage 2 run."""
+    if not task.startswith("osmosis:"):
+        raise refuse(422, "invalid_stage2_task", "This is not an Osmosis Stage 2 task.")
+    quotas = await state.engine.quotas()
+    if task not in quotas:
+        raise refuse(404, "stage2_task_missing", "This Stage 2 task no longer exists.")
+    await state.engine.set_quota(task, 0, enabled=False)
+    return {"released": True}
+
 
 @router.get("/summary")
 async def summary(state: State) -> BrainPayload:
@@ -626,6 +657,15 @@ async def simulate_alpha(
             "single_core_unavailable",
             "This Alpha uses more than one BRAIN core, so it cannot reserve a single core.",
         )
+    if body.task is not None:
+        if body.reserve_core or not body.task.startswith("osmosis:"):
+            raise refuse(
+                422,
+                "invalid_stage2_task",
+                "A Stage 2 task requires an unreserved simulation and an Osmosis task ID.",
+            )
+        if (await state.engine.quotas()).get(body.task, 0) <= 0:
+            raise refuse(409, "stage2_task_inactive", "This Stage 2 task is no longer active.")
 
     if body.reserve_core:
         try:
@@ -635,8 +675,12 @@ async def simulate_alpha(
         except ValueError as exc:
             raise refuse(422, "single_core_unavailable", str(exc)) from exc
     else:
-        task = None
-        result = await state.engine.enqueue([request])
+        task = body.task
+        result = (
+            await state.engine.enqueue([request], task=task)
+            if task
+            else await state.engine.enqueue([request])
+        )
 
     outcome = result["outcomes"][0]
     return FocusSimulationAccepted(

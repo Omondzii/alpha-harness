@@ -1,16 +1,31 @@
 /** Review scope coverage, stage quality-weighted point allocations, then apply them to BRAIN. */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ExternalLinkIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RotateCwIcon,
+  XIcon,
+} from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { auth } from '@/api/core'
 import { errorMessage } from '@/api/http'
 import { fmt } from '@/lib/format'
+import { alpha as alphaApi } from '@/screens/alpha/api'
 import { BRAIN_ALPHA_URL } from '@/screens/pool/api'
+import { portfolio } from '@/screens/portfolio/api'
 import {
   Button,
   Empty,
   ErrorNotice,
   Input,
+  Metric,
   Notice,
   Page,
   PageHeader,
@@ -18,15 +33,18 @@ import {
   Segmented,
   Skeleton,
 } from '@/ui/kit'
-import { Confirm, Select } from '@/ui/overlay'
+import { Confirm, Dialog, Select, Tooltip } from '@/ui/overlay'
 import { type Column, DataTable } from '@/ui/table'
 import { type OsmosisCandidate, type OsmosisScope, osmosisAllocator } from './api'
-import { type OsmosisCandidateView, useOsmosisReview } from './state'
+import { type OsmosisCandidateView, type OsmosisStage2Run, useOsmosisReview } from './state'
 
 const SCOPE_TARGET = 100_000
 const ALPHAS_PER_SCOPE = 10
 const MAX_RECOMMENDED_CANDIDATES = 40
 const MIN_SCOPES = 3
+const SIMULATION_POLL_MS = 3_000
+const ACTIVE_SIMULATION_STATUSES = new Set(['QUEUED', 'PENDING', 'RUNNING'])
+const ACTIVE_STAGE2_JOBS = new Set<string>()
 const CANDIDATE_VIEWS: { value: OsmosisCandidateView; label: string }[] = [
   { value: 'shortlist', label: 'Shortlist' },
   { value: 'all', label: 'All submitted' },
@@ -174,6 +192,151 @@ function splitBySharpe(selected: OsmosisCandidate[]) {
   )
 }
 
+function splitByWeights(
+  alphas: { alphaId: string; weight: number }[],
+): Record<string, number> | null {
+  const ordered = [...alphas].sort((a, b) => a.alphaId.localeCompare(b.alphaId))
+  if (
+    ordered.length !== ALPHAS_PER_SCOPE ||
+    ordered.some((alpha) => !Number.isFinite(alpha.weight) || alpha.weight <= 0)
+  )
+    return null
+  const totalWeight = ordered.reduce((sum, alpha) => sum + alpha.weight, 0)
+  const raw = ordered.map((alpha) => ((SCOPE_TARGET - ordered.length) * alpha.weight) / totalWeight)
+  const allocations = raw.map((points) => Math.floor(points) + 1)
+  const remainder = SCOPE_TARGET - allocations.reduce((sum, points) => sum + points, 0)
+  const priority = raw
+    .map((points, index) => ({ index, fraction: points - Math.floor(points) }))
+    .toSorted(
+      (a, b) =>
+        b.fraction - a.fraction ||
+        (ordered[a.index]?.alphaId ?? '').localeCompare(ordered[b.index]?.alphaId ?? ''),
+    )
+  for (let index = 0; index < remainder; index++) {
+    const target = priority[index]
+    if (target) allocations[target.index] = (allocations[target.index] ?? 0) + 1
+  }
+  return Object.fromEntries(ordered.map((alpha, index) => [alpha.alphaId, allocations[index] ?? 1]))
+}
+
+function chooseBestTen(
+  candidates: OsmosisCandidate[],
+  runsByAlpha: Record<string, OsmosisStage2Run[]>,
+  correlations: Record<string, Record<string, number | null>>,
+) {
+  const eligible = candidates
+    .map((candidate) => {
+      const run = runsByAlpha[candidate.alphaId]?.at(-1)
+      const sharpe =
+        run?.afterCostSharpe ?? run?.investabilitySharpe ?? run?.sharpe ?? Number.NEGATIVE_INFINITY
+      return { candidate, run, sharpe }
+    })
+    .filter(
+      (item) =>
+        item.run?.status === 'complete' &&
+        item.run.resultAlphaId !== null &&
+        Number.isFinite(item.sharpe),
+    )
+  const selected: (typeof eligible)[number][] = []
+  while (selected.length < ALPHAS_PER_SCOPE && eligible.length) {
+    eligible.sort((left, right) => {
+      const quality = (item: (typeof eligible)[number]) => {
+        const run = item.run
+        if (!run) return Number.NEGATIVE_INFINITY
+        const uniqueSignal =
+          uniqueFields(item.candidate, candidates) ||
+          item.candidate.pyramids.some(
+            (pyramid) =>
+              candidates.filter((other) => other.pyramids.includes(pyramid)).length === 1,
+          )
+        const severeInvestabilityDrop =
+          run.sharpe !== null &&
+          run.sharpe > 0 &&
+          run.investabilitySharpe !== null &&
+          run.investabilitySharpe <= run.sharpe * 0.4
+        const constrainedScore = run.investabilitySharpe ?? run.sharpe ?? 0
+        const turnoverPenalty =
+          (run.turnover ?? 0) > 0.2 && constrainedScore <= 0
+            ? 0.5
+            : (run.turnover ?? 0) > 0.2
+              ? 0.8
+              : 1
+        const investabilityPenalty = severeInvestabilityDrop && !uniqueSignal ? 0.4 : 1
+        const drawdownPenalty = 1 / (1 + Math.max(0, run.drawdown ?? 0) * 0.1)
+        const resultAlphaId = run.resultAlphaId ?? ''
+        const bestKnownCorrelation = selected
+          .map((other) => correlations[resultAlphaId]?.[other.run?.resultAlphaId ?? ''])
+          .filter((value): value is number => value !== null && value !== undefined)
+        const unknownCorrelationPenalty =
+          selected.length > 0 && bestKnownCorrelation.length === 0
+            ? 1 - (item.candidate.correlation ?? 0) * 0.25
+            : 1
+        const correlationPenalty = selected.length
+          ? 1 -
+            Math.max(
+              0,
+              ...selected.map(
+                (other) =>
+                  correlations[item.run?.resultAlphaId ?? '']?.[other.run?.resultAlphaId ?? ''] ??
+                  0,
+              ),
+            ) *
+              0.5
+          : 1
+        return (
+          Math.max(item.sharpe, 0.01) *
+          turnoverPenalty *
+          investabilityPenalty *
+          drawdownPenalty *
+          correlationPenalty *
+          unknownCorrelationPenalty
+        )
+      }
+      return (
+        quality(right) - quality(left) ||
+        right.sharpe - left.sharpe ||
+        left.candidate.alphaId.localeCompare(right.candidate.alphaId)
+      )
+    })
+    const next = eligible.shift()
+    if (next && !selected.some((other) => other.run?.resultAlphaId === next.run?.resultAlphaId))
+      selected.push(next)
+  }
+  return selected
+}
+
+function allocationWeights(
+  selected: ReturnType<typeof chooseBestTen>,
+  correlations: Record<string, Record<string, number | null>>,
+) {
+  return selected.map(({ candidate, run }, index) => {
+    const score = Math.max(
+      run?.afterCostSharpe ?? run?.investabilitySharpe ?? run?.sharpe ?? 0,
+      0.01,
+    )
+    const turnoverPenalty = 1 - Math.min(Math.max(run?.turnover ?? 0, 0), 0.5) * 0.4
+    const drawdownPenalty = 1 / (1 + Math.max(0, run?.drawdown ?? 0) * 0.1)
+    const correlationPenalty =
+      index === 0
+        ? 1
+        : 1 -
+          Math.max(
+            0,
+            ...selected
+              .slice(0, index)
+              .map(
+                (other) =>
+                  correlations[run?.resultAlphaId ?? '']?.[other.run?.resultAlphaId ?? ''] ?? 0,
+              ),
+          ) *
+            0.5
+    return {
+      alphaId: candidate.alphaId,
+      weight: Math.max(score * turnoverPenalty * drawdownPenalty * correlationPenalty, 0.01),
+    }
+  })
+}
+
 export function OsmosisAllocatorScreen() {
   const client = useQueryClient()
   const review = useOsmosisReview()
@@ -186,12 +349,14 @@ export function OsmosisAllocatorScreen() {
   const [candidateCache, setCandidateCache] = useState<Record<string, OsmosisCandidate[]>>({})
   const [loadedScopes, setLoadedScopes] = useState<ReadonlySet<string>>(new Set())
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [previewAlphaId, setPreviewAlphaId] = useState<string | null>(null)
   const scopes = scopeSummary.data?.scopes ?? []
+  const defaultScope = scopes.toSorted((left, right) => right.alphas - left.alphas)[0]
   const selectedScopeKey = scopes.some(
     (scope) => keyOf(scope.region, scope.delay) === review.activeScopeKey,
   )
     ? review.activeScopeKey
-    : keyOf(scopes[0]?.region ?? 'USA', scopes[0]?.delay ?? 1)
+    : keyOf(defaultScope?.region ?? 'USA', defaultScope?.delay ?? 1)
   const [selectedRegion, selectedDelay] = selectedScopeKey.split('|')
   const allocation = useQuery({
     queryKey: ['osmosis-candidates', selectedScopeKey],
@@ -209,8 +374,18 @@ export function OsmosisAllocatorScreen() {
   const shortlistedCandidates = scopeCandidates.filter((candidate) =>
     shortlisted.has(candidate.alphaId),
   )
+  const stage2Selection = selectedInScope.filter((candidate) => shortlisted.has(candidate.alphaId))
+  const selectedShortlistedCount = stage2Selection.length
+  const stage2Job = review.stage2JobsByScope[selectedScopeKey]
+  const stage2Runs = review.stage2RunsByScope[selectedScopeKey] ?? {}
+  const recommendedIds = review.recommendedByScope[selectedScopeKey] ?? []
+  const stage2Correlations = review.stage2CorrelationsByScope[selectedScopeKey] ?? {}
+  const stage2ComboSharpe = review.stage2ComboSharpeByScope[selectedScopeKey] ?? null
+  const [runConfirmOpen, setRunConfirmOpen] = useState(false)
   const view = review.viewByScope[selectedScopeKey] ?? (shortlistIds.length ? 'shortlist' : 'all')
+  const stage = review.stageByScope[selectedScopeKey] ?? 'review'
   const visibleCandidates = view === 'shortlist' ? shortlistedCandidates : scopeCandidates
+  const previewCandidate = scopeCandidates.find((candidate) => candidate.alphaId === previewAlphaId)
 
   useEffect(() => {
     if (!allocation.data) return
@@ -229,6 +404,279 @@ export function OsmosisAllocatorScreen() {
       ),
     )
   }, [allocation.data, selectedScopeKey, review])
+
+  useEffect(() => {
+    if (stage !== 'robustness' || stage2Job?.status !== 'running' || !stage2Job) return
+    const runId = stage2Job.runId
+    let index = stage2Job.currentIndex
+    const jobKey = `${selectedScopeKey}:${runId}`
+    if (ACTIVE_STAGE2_JOBS.has(jobKey)) return
+    ACTIVE_STAGE2_JOBS.add(jobKey)
+
+    const updateRun = (alphaId: string, update: Partial<OsmosisStage2Run>) =>
+      review.updateStage2Run(selectedScopeKey, alphaId, runId, update)
+    const updateJob = (update: Partial<NonNullable<typeof stage2Job>>) =>
+      review.updateStage2Job(selectedScopeKey, update)
+    const advance = (message: string | null = null) => {
+      const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
+      if (!current || current.runId !== runId) return
+      review.updateStage2Job(selectedScopeKey, {
+        currentIndex: index + 1,
+        message: message ?? current.message,
+      })
+    }
+
+    const processStep = async () => {
+      try {
+        if (index >= stage2Job.alphaIds.length) {
+          const currentRuns = useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey] ?? {}
+          const successful = stage2Job.alphaIds.flatMap((alphaId) => {
+            const attempt = currentRuns[alphaId]?.findLast((run) => run.runId === runId)
+            return attempt?.status === 'complete' && attempt.resultAlphaId
+              ? [{ alphaId, resultAlphaId: attempt.resultAlphaId, attempt }]
+              : []
+          })
+          if (successful.length < ALPHAS_PER_SCOPE) {
+            updateJob({
+              status: 'complete',
+              message: `Only ${successful.length} simulations completed successfully; at least ${ALPHAS_PER_SCOPE} are needed to select the final allocation.`,
+            })
+            return
+          }
+
+          const portfolioResult = await portfolio.compute(
+            successful.map((item) => item.resultAlphaId),
+            5,
+          )
+          if (portfolioResult.missing.length) {
+            updateJob({
+              status: 'complete',
+              message: `Pairwise correlation analysis is incomplete because PnL is missing for: ${portfolioResult.missing.join(', ')}. Sync or rerun those results before an automatic allocation can be prepared.`,
+            })
+            return
+          }
+          const correlations: Record<string, Record<string, number | null>> = {}
+          for (const [rowIndex, alphaId] of portfolioResult.ids.entries()) {
+            correlations[alphaId] = Object.fromEntries(
+              portfolioResult.ids.map((otherId, columnIndex) => [
+                otherId,
+                portfolioResult.correlation[rowIndex]?.[columnIndex] ?? null,
+              ]),
+            )
+          }
+          const runBySourceId = Object.fromEntries(
+            successful.map((item) => [item.alphaId, [item.attempt]]),
+          )
+          const sourceCandidates = stage2Job.alphaIds.flatMap((alphaId) => {
+            const candidate = scopeCandidates.find((row) => row.alphaId === alphaId)
+            return candidate ? [candidate] : []
+          })
+          const best = chooseBestTen(sourceCandidates, runBySourceId, correlations)
+          if (best.length < ALPHAS_PER_SCOPE) {
+            review.setStage2Analysis(selectedScopeKey, correlations, null)
+            updateJob({
+              status: 'complete',
+              message: `Only ${best.length} completed Alpha results could be ranked for allocation; run more Stage 2 Alphas before approving points.`,
+            })
+            return
+          }
+          const recommended = best.map(({ candidate }) => candidate.alphaId)
+          review.setRecommendedAlphas(selectedScopeKey, recommended)
+          const pointSplit = splitByWeights(allocationWeights(best, correlations))
+          if (!pointSplit) {
+            updateJob({
+              status: 'complete',
+              message:
+                'The best 10 were selected, but a valid 100,000-point split could not be calculated.',
+            })
+            return
+          }
+          review.setPointsMany(
+            Object.fromEntries(
+              scopeCandidates.map((candidate) => [
+                candidate.alphaId,
+                pointSplit[candidate.alphaId] ?? 0,
+              ]),
+            ),
+          )
+          const bestTenCombo = await portfolio.compute(
+            best.flatMap(({ run }) => (run?.resultAlphaId ? [run.resultAlphaId] : [])),
+            5,
+          )
+          review.setStage2Analysis(
+            selectedScopeKey,
+            correlations,
+            bestTenCombo.afterCost?.inSample?.sharpe ?? null,
+          )
+          updateJob({
+            status: 'complete',
+            message: `Best 10 selected. The ${fmt.int(SCOPE_TARGET)}-point allocation is staged for your review; nothing has been submitted.`,
+          })
+          toast.success('Stage 2 finished. Review the best-10 allocation before submitting.')
+          return
+        }
+
+        const alphaId = stage2Job.alphaIds[index]
+        if (!alphaId) {
+          updateJob({
+            status: 'paused',
+            message: 'The Stage 2 queue contains an invalid Alpha ID.',
+          })
+          return
+        }
+        const currentRuns = useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey] ?? {}
+        let attempt = currentRuns[alphaId]?.findLast((run) => run.runId === runId)
+        if (!attempt) {
+          updateJob({
+            status: 'paused',
+            message: `No saved simulation record exists for ${alphaId}.`,
+          })
+          return
+        }
+        if (attempt.status === 'submitting' && attempt.recordId === null) {
+          updateRun(alphaId, {
+            status: 'failed',
+            message:
+              'The browser was interrupted before the simulation record ID was saved. Start a fresh Stage 2 run to avoid a duplicate.',
+          })
+          advance()
+          return
+        }
+        if (attempt.status === 'queued') {
+          updateRun(alphaId, { status: 'submitting' })
+          const source = await alphaApi.page(alphaId)
+          const baseSettings = {
+            ...source.alpha.settings,
+            maxTrade: 'OFF',
+            maxPosition: 'OFF',
+          }
+          const options = await auth.settingsOptions(baseSettings)
+          const available = (name: string, value: string) =>
+            options.fields[name]?.choices?.some((choice) => String(choice.value) === value) ?? false
+          if (!available('maxTrade', 'ON')) {
+            throw new Error('MaxTradeOn is not available for this Alpha scope.')
+          }
+          if (!available('maxPosition', 'OFF')) {
+            throw new Error('MaxPosition cannot be disabled to run the MaxTradeOn comparison.')
+          }
+          const settings = { ...baseSettings, maxTrade: 'ON' }
+          const validation = await auth.settingsOptions(settings)
+          if (validation.missing.length || validation.problems.length) {
+            throw new Error(
+              [...validation.missing, ...validation.problems].join(' ') ||
+                'BRAIN rejected the MaxTradeOn settings.',
+            )
+          }
+          const currentJob = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
+          if (!currentJob || currentJob.runId !== runId || currentJob.status !== 'running') {
+            updateRun(alphaId, { status: 'queued' })
+            return
+          }
+          const accepted =
+            source.alpha.type === 'SUPER'
+              ? await alphaApi.simulate(alphaId, {
+                  mode: 'FULL',
+                  reserveCore: false,
+                  settings,
+                  selection: source.alpha.selectionExpression ?? '',
+                  combo: source.alpha.code ?? '',
+                })
+              : await alphaApi.simulate(alphaId, {
+                  mode: 'FULL',
+                  reserveCore: false,
+                  settings,
+                  regular: source.alpha.code ?? '',
+                })
+          updateRun(alphaId, { status: 'running', recordId: accepted.recordId })
+          attempt = {
+            ...attempt,
+            status: 'running',
+            recordId: accepted.recordId,
+          }
+        }
+
+        if (attempt.status !== 'running' || attempt.recordId === null) {
+          advance()
+          return
+        }
+        let record = await alphaApi.simulation(attempt.recordId)
+        while (ACTIVE_SIMULATION_STATUSES.has(record.status)) {
+          const currentJob = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
+          if (!currentJob || currentJob.runId !== runId || currentJob.status !== 'running') return
+          await new Promise((resolve) => window.setTimeout(resolve, SIMULATION_POLL_MS))
+          record = await alphaApi.simulation(attempt.recordId)
+        }
+        if (!['COMPLETE', 'WARNING', 'SKIPPED'].includes(record.status) || !record.alphaId) {
+          updateRun(alphaId, {
+            status: 'failed',
+            resultAlphaId: record.alphaId,
+            message: record.message || `Simulation ended with status ${record.status}.`,
+          })
+          advance()
+          return
+        }
+
+        const result = await alphaApi.page(record.alphaId)
+        let afterCostSharpe: number | null = null
+        let resultMessage: string | null = record.message
+        try {
+          const afterCost = await alphaApi.afterCost(record.alphaId, 5)
+          afterCostSharpe = afterCost.afterCost?.inSample?.sharpe ?? null
+        } catch (error) {
+          resultMessage = `After-cost metrics unavailable: ${errorMessage(error)}`
+        }
+        updateRun(alphaId, {
+          status: 'complete',
+          resultAlphaId: record.alphaId,
+          message: resultMessage,
+          sharpe: result.alpha.inSample?.sharpe ?? null,
+          investabilitySharpe: result.alpha.investability?.sharpe ?? null,
+          afterCostSharpe,
+          turnover: result.alpha.inSample?.turnover ?? null,
+          drawdown: result.alpha.inSample?.drawdown ?? null,
+        })
+        advance()
+      } catch (error) {
+        if (index < stage2Job.alphaIds.length) {
+          const alphaId = stage2Job.alphaIds[index]
+          if (alphaId) {
+            updateRun(alphaId, { status: 'failed', message: errorMessage(error) })
+            advance(errorMessage(error))
+          } else {
+            updateJob({ status: 'paused', message: errorMessage(error) })
+          }
+        } else {
+          updateJob({
+            status: 'paused',
+            message: `Could not compare Stage 2 results: ${errorMessage(error)}`,
+          })
+        }
+      }
+    }
+    const process = async (): Promise<void> => {
+      await processStep()
+      const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
+      if (
+        current?.runId === runId &&
+        current.status === 'running' &&
+        current.currentIndex > index
+      ) {
+        index = current.currentIndex
+        await process()
+      }
+    }
+    void process().finally(() => ACTIVE_STAGE2_JOBS.delete(jobKey))
+  }, [
+    stage,
+    stage2Job,
+    selectedScopeKey,
+    scopeCandidates,
+    review.setPointsMany,
+    review.setRecommendedAlphas,
+    review.setStage2Analysis,
+    review.updateStage2Job,
+    review.updateStage2Run,
+  ])
 
   const scopeStates = useMemo(() => {
     return scopes.map((scope) => {
@@ -362,14 +810,30 @@ export function OsmosisAllocatorScreen() {
       header: 'Alpha',
       width: 'minmax(160px,1.2fr)',
       cell: (candidate) => (
-        <a
-          className="truncate text-link hover:underline"
-          href={BRAIN_ALPHA_URL(candidate.alphaId)}
-          target="_blank"
-          rel="noopener noreferrer"
+        <Tooltip
+          content={
+            <div className="flex max-w-sm flex-col gap-1">
+              <span className="font-medium">{candidate.name || candidate.alphaId}</span>
+              <code className="num line-clamp-3 break-all text-ink-subtle">
+                {candidate.expression || 'Expression unavailable'}
+              </code>
+              <span className="num">
+                Sharpe {fmt.ratio(candidate.sharpe)} · Investability{' '}
+                {fmt.ratio(candidate.investabilitySharpe)} · Turnover {fmt.pct(candidate.turnover)}
+              </span>
+              <span>Click to preview; use the preview to eliminate or keep this Alpha.</span>
+            </div>
+          }
         >
-          {candidate.name || candidate.alphaId}
-        </a>
+          <button
+            type="button"
+            className="truncate text-left text-link hover:underline"
+            onClick={() => setPreviewAlphaId(candidate.alphaId)}
+            aria-label={`Preview Alpha ${candidate.name || candidate.alphaId}`}
+          >
+            {candidate.name || candidate.alphaId}
+          </button>
+        </Tooltip>
       ),
     },
     {
@@ -536,6 +1000,17 @@ export function OsmosisAllocatorScreen() {
       review.setPoints(candidate.alphaId, split[candidate.alphaId] ?? 0)
   }
 
+  const eliminate = (candidate: OsmosisCandidate) => {
+    if (shortlisted.has(candidate.alphaId)) {
+      review.setShortlisted(selectedScopeKey, candidate.alphaId, false)
+      toast.success(`Eliminated ${candidate.alphaId} from the review shortlist`)
+    } else {
+      review.setShortlisted(selectedScopeKey, candidate.alphaId, true)
+      toast.success(`Marked ${candidate.alphaId} for Osmosis review`)
+    }
+    setPreviewAlphaId(null)
+  }
+
   return (
     <Page>
       <PageHeader
@@ -576,135 +1051,466 @@ export function OsmosisAllocatorScreen() {
             </Notice>
           )}
 
-          <Panel
-            title="Alpha allocation"
-            description="Stage 1 finds up to 40 candidates from all submitted Alphas in this scope. It favors positive gross Sharpe, investability Sharpe, lower turnover, drawdown, and pool-level correlation, then penalizes overlap in fields, operators, categories, type, and neutralization. Stage 2 is your manual review of formulas and signal uniqueness: mark and remove candidates, then select exactly 10. After rerunning Alphas elsewhere, return to this saved shortlist and refresh metrics before allocation. Investability-drop and turnover screens, pairwise PnL/correlation review, MaxTradeOn reruns, and SuperAlpha simulations are later steps; none run here."
-            actions={
-              <div className="flex flex-wrap items-center gap-2">
-                <Select
-                  label="Allocation scope"
-                  value={selectedScopeKey || null}
-                  onChange={review.setActiveScope}
-                  items={scopes.map((scope) => ({
-                    value: keyOf(scope.region, scope.delay),
-                    label: `${labelOf(scope.region, scope.delay)} · ${fmt.int(scope.pointsAllocated)} pts · ${fmt.int(scope.alphas)} alphas`,
-                  }))}
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!scopeCandidates.length}
-                  onClick={recommend}
-                >
-                  Find diverse candidates
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={allocation.isFetching}
-                  onClick={() => void allocation.refetch()}
-                >
-                  Refresh metrics
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={
-                    selectedInScope.length !== ALPHAS_PER_SCOPE ||
-                    selectedInScope.some(
-                      (candidate) =>
-                        !Number.isFinite(recommendationQuality(candidate)) ||
-                        recommendationQuality(candidate) <= 0,
-                    )
-                  }
-                  title="Distributes the total 100,000 points using investability Sharpe (gross Sharpe fallback), turnover, and drawdown; every Alpha receives at least one point."
-                  onClick={() => stageScope(splitBySharpe(selectedInScope))}
-                >
-                  Weight by quality
-                </Button>
-              </div>
-            }
-            bodyClassName="flex flex-col gap-3"
-          >
-            {allocation.isPending ? (
-              <Skeleton className="h-48 w-full" label={`Loading ${selectedScopeKey} alphas`} />
-            ) : allocation.isError ? (
-              <ErrorNotice error={allocation.error} title="Scope alphas could not load" />
-            ) : scopeCandidates.length ? (
-              <>
-                {scopeCandidates.length < ALPHAS_PER_SCOPE && (
-                  <Notice tone="warn" title="This scope has fewer than 10 submitted alphas">
-                    The platform requirement cannot be met in this scope with the currently loaded
-                    submitted Alpha pool.
-                  </Notice>
-                )}
-                <Segmented
-                  label="Osmosis candidate view"
-                  items={CANDIDATE_VIEWS}
-                  value={view}
-                  onChange={(next) => review.setView(selectedScopeKey, next)}
-                />
-                {shortlistIds.length > 0 && (
-                  <Notice
-                    tone="info"
-                    title={`${fmt.int(shortlistedCandidates.length)} marked candidates`}
-                  >
-                    Your shortlist is saved in this browser. Review the marked rows, remove weak
-                    candidates, then select exactly {ALPHAS_PER_SCOPE} for allocation.
-                  </Notice>
-                )}
-                <p className="text-body-compact text-ink-subtle">
-                  {view === 'shortlist'
-                    ? `${fmt.int(shortlistedCandidates.length)} shortlisted`
-                    : `${fmt.int(scopeCandidates.length)} submitted Alphas`}
-                  {view === 'shortlist' &&
-                    ` · ${fmt.int(selectedInScope.length)} of ${ALPHAS_PER_SCOPE} selected for allocation`}
-                </p>
-                <DataTable
-                  rows={visibleCandidates}
-                  columns={columns}
-                  rowKey={(candidate) => candidate.alphaId}
-                  {...(view === 'shortlist'
-                    ? {
-                        selected: selectedIds,
-                        onSelect: (alphaId: string, selected: boolean) => {
-                          const selectedCount = selectedInScope.length
-                          if (selected && selectedCount >= ALPHAS_PER_SCOPE) {
-                            toast.warning(`A scope can contain exactly ${ALPHAS_PER_SCOPE} alphas.`)
-                            return
-                          }
-                          review.setSelected(selectedScopeKey, alphaId, selected)
-                        },
+          {stage === 'review' ? (
+            <>
+              <Panel
+                title="Alpha allocation"
+                description="Review up to 40 diversified candidates per scope. Hover an Alpha for a quick preview, click to inspect its expression and metrics, and eliminate weak candidates from the shortlist. Select exactly 10 to proceed to Stage 2, where you can open individual Focused Simulations and review the remaining robustness checks."
+                actions={
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      label="Allocation scope"
+                      value={selectedScopeKey || null}
+                      onChange={review.setActiveScope}
+                      items={scopes.map((scope) => ({
+                        value: keyOf(scope.region, scope.delay),
+                        label: `${labelOf(scope.region, scope.delay)} · ${fmt.int(scope.pointsAllocated)} pts · ${fmt.int(scope.alphas)} alphas`,
+                      }))}
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!scopeCandidates.length}
+                      onClick={recommend}
+                    >
+                      Find diverse candidates
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={allocation.isFetching}
+                      onClick={() => void allocation.refetch()}
+                    >
+                      Refresh metrics
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={
+                        selectedInScope.length !== ALPHAS_PER_SCOPE ||
+                        selectedInScope.some(
+                          (candidate) =>
+                            !Number.isFinite(recommendationQuality(candidate)) ||
+                            recommendationQuality(candidate) <= 0,
+                        )
                       }
-                    : {})}
-                  empty={
-                    view === 'shortlist'
-                      ? 'No candidates marked. Find candidates or mark them from All submitted.'
-                      : 'No submitted Alphas in this scope.'
+                      title="Distributes the total 100,000 points using investability Sharpe (gross Sharpe fallback), turnover, and drawdown; every Alpha receives at least one point."
+                      onClick={() => stageScope(splitBySharpe(selectedInScope))}
+                    >
+                      Weight by quality
+                    </Button>
+                  </div>
+                }
+                bodyClassName="flex flex-col gap-3"
+              >
+                {allocation.isPending ? (
+                  <Skeleton className="h-48 w-full" label={`Loading ${selectedScopeKey} alphas`} />
+                ) : allocation.isError ? (
+                  <ErrorNotice error={allocation.error} title="Scope alphas could not load" />
+                ) : scopeCandidates.length ? (
+                  <>
+                    {scopeCandidates.length < ALPHAS_PER_SCOPE && (
+                      <Notice tone="warn" title="This scope has fewer than 10 submitted alphas">
+                        The platform requirement cannot be met in this scope with the currently
+                        loaded submitted Alpha pool.
+                      </Notice>
+                    )}
+                    <Segmented
+                      label="Osmosis candidate view"
+                      items={CANDIDATE_VIEWS}
+                      value={view}
+                      onChange={(next) => review.setView(selectedScopeKey, next)}
+                    />
+                    {shortlistIds.length > 0 && (
+                      <Notice
+                        tone="info"
+                        title={`${fmt.int(shortlistedCandidates.length)} marked candidates`}
+                      >
+                        Your shortlist is saved in this browser. Review the marked rows, remove weak
+                        candidates, then select exactly {ALPHAS_PER_SCOPE} for allocation.
+                      </Notice>
+                    )}
+                    <p className="text-body-compact text-ink-subtle">
+                      {view === 'shortlist'
+                        ? `${fmt.int(shortlistedCandidates.length)} shortlisted`
+                        : `${fmt.int(scopeCandidates.length)} submitted Alphas`}
+                      {view === 'shortlist' &&
+                        ` · ${fmt.int(selectedInScope.length)} of ${ALPHAS_PER_SCOPE} selected for allocation`}
+                    </p>
+                    <DataTable
+                      rows={visibleCandidates}
+                      columns={columns}
+                      rowKey={(candidate) => candidate.alphaId}
+                      {...(view === 'shortlist'
+                        ? {
+                            selected: selectedIds,
+                            onSelect: (alphaId: string, selected: boolean) => {
+                              const selectedCount = stage2Selection.length
+                              if (
+                                selected &&
+                                !shortlisted.has(alphaId) &&
+                                selectedCount >= shortlistIds.length
+                              ) {
+                                toast.warning('Only shortlisted Alphas can enter Stage 2.')
+                                return
+                              }
+                              review.setSelected(selectedScopeKey, alphaId, selected)
+                            },
+                          }
+                        : {})}
+                      empty={
+                        view === 'shortlist'
+                          ? 'No candidates marked. Find candidates or mark them from All submitted.'
+                          : 'No submitted Alphas in this scope.'
+                      }
+                      label={`${selectedScopeKey} submitted alphas for Osmosis allocation`}
+                      maxHeight="58vh"
+                      rowHeight={42}
+                    />
+                  </>
+                ) : (
+                  <Empty title="No submitted alphas in this scope" />
+                )}
+              </Panel>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-body-compact text-ink-subtle">
+                  {fmt.int(selectedShortlistedCount)} shortlisted Alphas selected · at least{' '}
+                  {ALPHAS_PER_SCOPE} required for Stage 2
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    disabled={!planValid || updates.length === 0 || save.isPending}
+                    loading={save.isPending}
+                    onClick={() => setConfirmOpen(true)}
+                  >
+                    Review and apply changes
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={selectedShortlistedCount < ALPHAS_PER_SCOPE}
+                    title={
+                      selectedShortlistedCount < ALPHAS_PER_SCOPE
+                        ? `Select at least ${ALPHAS_PER_SCOPE} Alphas from the shortlist before continuing.`
+                        : undefined
+                    }
+                    onClick={() => review.setStage(selectedScopeKey, 'robustness')}
+                  >
+                    Proceed to Stage 2
+                    <ArrowRightIcon />
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <Panel
+              title="Stage 2: Robustness simulations"
+              description={`Run ${stage2Selection.length} or more selected Alphas sequentially, compare their full MaxTradeOn results, then review the automatically selected best 10 and point split.`}
+              actions={
+                <div className="flex flex-wrap gap-2">
+                  {stage2Job?.status === 'running' ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => review.updateStage2Job(selectedScopeKey, { status: 'paused' })}
+                    >
+                      <PauseIcon />
+                      Pause after current
+                    </Button>
+                  ) : stage2Job?.status === 'paused' ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() =>
+                        review.updateStage2Job(selectedScopeKey, { status: 'running' })
+                      }
+                    >
+                      <PlayIcon />
+                      Resume Stage 2
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={stage2Selection.length < ALPHAS_PER_SCOPE}
+                      onClick={() => setRunConfirmOpen(true)}
+                    >
+                      {stage2Job?.status === 'complete' ? <RotateCwIcon /> : <PlayIcon />}
+                      {stage2Job?.status === 'complete' ? 'Run Stage 2 again' : 'Run Stage 2'}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => review.setStage(selectedScopeKey, 'review')}
+                  >
+                    <ArrowLeftIcon />
+                    Back to Stage 1
+                  </Button>
+                </div>
+              }
+              bodyClassName="flex flex-col gap-4"
+            >
+              <Notice
+                tone={
+                  stage2Job?.status === 'paused' ||
+                  (stage2Job?.status === 'complete' && recommendedIds.length !== ALPHAS_PER_SCOPE)
+                    ? 'warn'
+                    : 'info'
+                }
+                title="Automatic simulation settings"
+              >
+                Every selected Alpha runs one at a time in Full mode with MaxTradeOn enabled.
+                Results, record IDs, constrained metrics, after-cost Sharpe at 5 bps, and run status
+                are saved in this browser. Original BRAIN Alpha settings are not changed. After the
+                runs finish, the harness calculates pairwise PnL correlations and an equal-weight
+                after-cost combo Sharpe, then stages a diversified best-10 allocation for approval.
+                {stage2Job?.message && ` ${stage2Job.message}`}
+              </Notice>
+              {stage2Job && (
+                <p className="text-body-compact text-ink-subtle" aria-live="polite">
+                  {stage2Job.status === 'running'
+                    ? `Running Alpha ${Math.min(stage2Job.currentIndex + 1, stage2Job.alphaIds.length)} of ${fmt.int(stage2Job.alphaIds.length)} sequentially`
+                    : stage2Job.status === 'paused'
+                      ? `Paused at ${fmt.int(stage2Job.currentIndex + 1)} of ${fmt.int(stage2Job.alphaIds.length)}`
+                      : `Run complete · ${fmt.int(stage2Job.alphaIds.length)} Alphas attempted`}
+                  {stage2Job.alphaIds[stage2Job.currentIndex] &&
+                    stage2Job.status === 'running' &&
+                    ` · Current: ${stage2Job.alphaIds[stage2Job.currentIndex]}`}
+                </p>
+              )}
+              <Panel title="Sequential Alpha runs" bodyClassName="p-0">
+                <DataTable
+                  rows={
+                    stage2Job
+                      ? stage2Job.alphaIds.flatMap((alphaId) => {
+                          const candidate = scopeCandidates.find((row) => row.alphaId === alphaId)
+                          return candidate ? [candidate] : []
+                        })
+                      : stage2Selection
                   }
-                  label={`${selectedScopeKey} submitted alphas for Osmosis allocation`}
-                  maxHeight="58vh"
+                  columns={[
+                    {
+                      key: 'alpha',
+                      header: 'Alpha',
+                      width: 'minmax(160px,1fr)',
+                      cell: (candidate) => candidate.name || candidate.alphaId,
+                    },
+                    {
+                      key: 'status',
+                      header: 'Run status',
+                      width: '130px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        return run?.status ?? 'Not run'
+                      },
+                    },
+                    {
+                      key: 'sharpe',
+                      header: 'Run Sharpe',
+                      align: 'right',
+                      width: '100px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        return fmt.ratio(run?.sharpe ?? null)
+                      },
+                    },
+                    {
+                      key: 'investability',
+                      header: 'MaxTrade Sharpe',
+                      align: 'right',
+                      width: '140px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        return fmt.ratio(run?.investabilitySharpe ?? null)
+                      },
+                    },
+                    {
+                      key: 'afterCost',
+                      header: 'After-cost Sharpe',
+                      align: 'right',
+                      width: '140px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        return fmt.ratio(run?.afterCostSharpe ?? null)
+                      },
+                    },
+                    {
+                      key: 'turnover',
+                      header: 'Turnover',
+                      align: 'right',
+                      width: '100px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        return fmt.pct(run?.turnover ?? null)
+                      },
+                    },
+                    {
+                      key: 'correlation',
+                      header: 'Highest rerun corr.',
+                      align: 'right',
+                      width: '135px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        const alphaId = run?.resultAlphaId
+                        const values = alphaId
+                          ? Object.entries(stage2Correlations[alphaId] ?? {})
+                              .filter(([otherId]) => otherId !== alphaId)
+                              .map(([, value]) => value)
+                              .filter((value): value is number => value !== null)
+                          : []
+                        return values.length ? fmt.ratio(Math.max(...values)) : '—'
+                      },
+                    },
+                    {
+                      key: 'attempts',
+                      header: 'Runs',
+                      align: 'right',
+                      width: '70px',
+                      cell: (candidate) => fmt.int(stage2Runs[candidate.alphaId]?.length ?? 0),
+                    },
+                    {
+                      key: 'result',
+                      header: 'Simulation record',
+                      width: '150px',
+                      cell: (candidate) => {
+                        const run = stage2Runs[candidate.alphaId]?.findLast(
+                          (item) => item.runId === stage2Job?.runId,
+                        )
+                        return run?.recordId ? (
+                          <div className="flex items-center gap-2">
+                            <span className="num">Record #{run.recordId}</span>
+                            {run.resultAlphaId && (
+                              <Link
+                                to="/alpha/$alphaId"
+                                params={{ alphaId: run.resultAlphaId }}
+                                className="text-link underline-offset-2 hover:underline"
+                              >
+                                Result
+                              </Link>
+                            )}
+                          </div>
+                        ) : run?.message ? (
+                          <span title={run.message}>{run.message}</span>
+                        ) : (
+                          'Queued'
+                        )
+                      },
+                    },
+                  ]}
+                  rowKey={(candidate) => candidate.alphaId}
+                  label={`${selectedScopeKey} automatic robustness simulations`}
+                  maxHeight="42vh"
                   rowHeight={42}
                 />
-              </>
-            ) : (
-              <Empty title="No submitted alphas in this scope" />
-            )}
-          </Panel>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-body-compact text-ink-subtle">
-              {fmt.int(updates.length)} changed alpha allocations staged
-            </span>
-            <Button
-              variant="primary"
-              disabled={!planValid || updates.length === 0 || save.isPending}
-              loading={save.isPending}
-              onClick={() => setConfirmOpen(true)}
-            >
-              Review and apply changes
-            </Button>
-          </div>
+              </Panel>
+              {stage2Job?.status === 'complete' && recommendedIds.length === ALPHAS_PER_SCOPE && (
+                <Panel
+                  title="Best 10 · proposed allocation"
+                  description="The harness ranks after-cost Sharpe first (falling back to MaxTrade Sharpe, then gross Sharpe when unavailable), applies robustness and turnover penalties, and greedily reduces overlap using rerun PnL correlations. Points are staged only; approve before anything is sent to BRAIN."
+                  bodyClassName="flex flex-col gap-3"
+                >
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Metric
+                      label="Equal-weight combo after-cost Sharpe · 5 bps"
+                      value={fmt.ratio(stage2ComboSharpe)}
+                    />
+                    <Metric
+                      label="Proposed allocation"
+                      value={`${fmt.int(recommendedIds.reduce((sum, alphaId) => sum + (review.draftPoints[alphaId] ?? 0), 0))} / ${fmt.int(SCOPE_TARGET)} points`}
+                    />
+                  </div>
+                  <DataTable
+                    rows={recommendedIds.flatMap((alphaId) => {
+                      const candidate = scopeCandidates.find((row) => row.alphaId === alphaId)
+                      return candidate ? [candidate] : []
+                    })}
+                    columns={[
+                      {
+                        key: 'alpha',
+                        header: 'Alpha',
+                        width: 'minmax(160px,1fr)',
+                        cell: (candidate) => candidate.name || candidate.alphaId,
+                      },
+                      {
+                        key: 'afterCost',
+                        header: 'After-cost Sharpe',
+                        align: 'right',
+                        width: '140px',
+                        cell: (candidate) =>
+                          fmt.ratio(
+                            stage2Runs[candidate.alphaId]?.findLast(
+                              (item) => item.runId === stage2Job.runId,
+                            )?.afterCostSharpe ?? null,
+                          ),
+                      },
+                      {
+                        key: 'maxCorrelation',
+                        header: 'Highest pair correlation',
+                        align: 'right',
+                        width: '150px',
+                        cell: (candidate) => {
+                          const run = stage2Runs[candidate.alphaId]?.findLast(
+                            (item) => item.runId === stage2Job.runId,
+                          )
+                          const resultId = run?.resultAlphaId
+                          const correlations = resultId
+                            ? Object.entries(stage2Correlations[resultId] ?? {})
+                                .filter(([otherId]) => otherId !== resultId)
+                                .map(([, value]) => value)
+                                .filter((value): value is number => value !== null)
+                            : []
+                          return correlations.length ? fmt.ratio(Math.max(...correlations)) : '—'
+                        },
+                      },
+                      {
+                        key: 'points',
+                        header: 'Proposed points',
+                        align: 'right',
+                        width: '140px',
+                        cell: (candidate) => fmt.int(review.draftPoints[candidate.alphaId] ?? 0),
+                      },
+                    ]}
+                    rowKey={(candidate) => candidate.alphaId}
+                    label={`${selectedScopeKey} proposed Osmosis allocation`}
+                    rowHeight={42}
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      variant="primary"
+                      disabled={!planValid || updates.length === 0 || save.isPending}
+                      loading={save.isPending}
+                      onClick={() => setConfirmOpen(true)}
+                    >
+                      Review and submit point allocation
+                    </Button>
+                  </div>
+                </Panel>
+              )}
+              {stage2Job?.status === 'complete' &&
+                stage2Job.alphaIds.length >= ALPHAS_PER_SCOPE &&
+                recommendedIds.length !== ALPHAS_PER_SCOPE && (
+                  <Notice tone="warn" title="Not enough successful simulation results">
+                    The allocator needs at least {ALPHAS_PER_SCOPE} successful results before it can
+                    prepare a best-10 allocation. Start Stage 2 again after resolving the failed
+                    runs.
+                  </Notice>
+                )}
+            </Panel>
+          )}
           <Confirm
             open={confirmOpen}
             onOpenChange={setConfirmOpen}
@@ -717,8 +1523,115 @@ export function OsmosisAllocatorScreen() {
             only the allocation locked Sunday at 23:59 EST is used for future weekly combos. Scope
             checks pass for the staged plan; review each point value above before confirming.
           </Confirm>
+          <Confirm
+            open={runConfirmOpen}
+            onOpenChange={setRunConfirmOpen}
+            title={`Run ${fmt.int(stage2Selection.length)} Stage 2 simulations one by one?`}
+            confirmLabel="Run sequentially"
+            onConfirm={() => {
+              review.startStage2(
+                selectedScopeKey,
+                stage2Selection.map((candidate) => candidate.alphaId),
+              )
+              setRunConfirmOpen(false)
+            }}
+          >
+            This queues Full simulations sequentially, with MaxTradeOn enabled and MaxPosition
+            disabled for a fair investability comparison. Simulation quota may be used for every
+            selected Alpha. Results and record IDs will be saved here; no Osmosis points are
+            submitted until you review and approve the final allocation.
+          </Confirm>
+          <Dialog
+            open={previewCandidate !== undefined}
+            onOpenChange={(open) => {
+              if (!open) setPreviewAlphaId(null)
+            }}
+            title={previewCandidate?.name || previewCandidate?.alphaId || 'Alpha preview'}
+            description={
+              previewCandidate
+                ? `${labelOf(previewCandidate.region, previewCandidate.delay)} · ${previewCandidate.type ?? 'Unknown type'} · ${previewCandidate.status ?? 'Unknown status'}`
+                : undefined
+            }
+            className="max-w-3xl"
+            footer={
+              previewCandidate && (
+                <>
+                  <Button
+                    variant={shortlisted.has(previewCandidate.alphaId) ? 'danger' : 'primary'}
+                    size="sm"
+                    onClick={() => eliminate(previewCandidate)}
+                  >
+                    {shortlisted.has(previewCandidate.alphaId) ? <XIcon /> : <PlusIcon />}
+                    {shortlisted.has(previewCandidate.alphaId)
+                      ? 'Eliminate from shortlist'
+                      : 'Mark for shortlist'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    render={
+                      <a
+                        href={BRAIN_ALPHA_URL(previewCandidate.alphaId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    <ExternalLinkIcon />
+                    Open in BRAIN
+                  </Button>
+                </>
+              )
+            }
+          >
+            {previewCandidate && (
+              <div className="flex flex-col gap-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <Metric label="Sharpe" value={fmt.ratio(previewCandidate.sharpe)} />
+                  <Metric
+                    label="Investability Sharpe"
+                    value={fmt.ratio(previewCandidate.investabilitySharpe)}
+                  />
+                  <Metric label="Turnover" value={fmt.pct(previewCandidate.turnover)} />
+                  <Metric label="Drawdown" value={fmt.pct(previewCandidate.drawdown)} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <h3 className="text-caption font-medium text-ink-subtle">Expression</h3>
+                  <pre className="max-h-48 overflow-auto rounded-md border border-hairline bg-surface-1 p-3 text-body-compact text-ink">
+                    {previewCandidate.expression || 'Expression unavailable'}
+                  </pre>
+                </div>
+                <p className="text-body-compact text-ink-subtle">
+                  {recommendationReason(previewCandidate, scopeCandidates)}
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <PreviewList label="Datasets / categories" values={previewCandidate.pyramids} />
+                  <PreviewList label="Fields" values={previewCandidate.dataFields} />
+                  <PreviewList label="Operators" values={previewCandidate.operators} />
+                  <PreviewList
+                    label="Neutralization / pool correlation"
+                    values={[
+                      previewCandidate.neutralization ?? 'Unknown neutralization',
+                      `Top correlation: ${fmt.ratio(previewCandidate.correlation)}`,
+                    ]}
+                  />
+                </div>
+              </div>
+            )}
+          </Dialog>
         </>
       )}
     </Page>
+  )
+}
+
+function PreviewList({ label, values }: { label: string; values: string[] }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <h3 className="text-caption font-medium text-ink-subtle">{label}</h3>
+      <p className="break-words text-body-compact text-ink">
+        {values.filter(Boolean).join(', ') || 'Unavailable'}
+      </p>
+    </div>
   )
 }

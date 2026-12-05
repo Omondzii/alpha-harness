@@ -291,7 +291,7 @@ export function Tooltip({ content, children }: { content: ReactNode; children: R
       <BTooltip.Trigger render={children} />
       <BTooltip.Portal>
         <BTooltip.Positioner sideOffset={6} className="z-50">
-          <BTooltip.Popup className="max-w-[min(24rem,calc(100vw-2rem))] rounded-xs border border-hairline-strong bg-surface-4 px-2 py-1 text-caption shadow-float text-pretty break-words text-ink">
+          <BTooltip.Popup className="pointer-events-none max-w-[min(24rem,calc(100vw-2rem))] rounded-xs border border-hairline-strong bg-surface-4 px-2 py-1 text-caption shadow-float text-pretty break-words text-ink">
             {content}
           </BTooltip.Popup>
         </BTooltip.Positioner>

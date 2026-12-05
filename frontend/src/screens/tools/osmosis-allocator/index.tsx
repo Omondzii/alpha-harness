@@ -6,6 +6,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ExternalLinkIcon,
+  EyeIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -15,7 +16,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { auth } from '@/api/core'
-import { errorMessage } from '@/api/http'
+import { ApiError, errorMessage } from '@/api/http'
 import { fmt } from '@/lib/format'
 import { alpha as alphaApi } from '@/screens/alpha/api'
 import { payments } from '@/screens/payments/api'
@@ -59,8 +60,33 @@ type ScopePlanRow = OsmosisScope & {
 
 const keyOf = (region: string, delay: number) => `${region}|${delay}`
 const labelOf = (region: string, delay: number) => `${region} / D${delay}`
+const allocationDateLabel = (iso: string) =>
+  `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`
 const scoreOf = (candidate: OsmosisCandidate) =>
   candidate.investabilitySharpe ?? candidate.sharpe ?? Number.NEGATIVE_INFINITY
+
+function allocationErrorMessage(error: unknown) {
+  const message = errorMessage(error)
+  if (!(error instanceof ApiError)) return message
+  const fields = error.body['fields']
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return message
+  const details = Object.entries(fields)
+    .map(([field, value]) => {
+      const detail =
+        typeof value === 'string'
+          ? value
+          : (() => {
+              try {
+                return JSON.stringify(value)
+              } catch {
+                return String(value)
+              }
+            })()
+      return `${field}: ${detail}`
+    })
+    .join('; ')
+  return details ? `${message} (${details.slice(0, 700)})` : message
+}
 
 function uniqueFields(candidate: OsmosisCandidate, rows: OsmosisCandidate[]) {
   return candidate.dataFields.some(
@@ -378,6 +404,7 @@ export function OsmosisAllocatorScreen() {
     ? review.activeScopeKey
     : keyOf(defaultScope?.region ?? 'USA', defaultScope?.delay ?? 1)
   const [selectedRegion, selectedDelay] = selectedScopeKey.split('|')
+  const selectedScopeLabel = labelOf(selectedRegion ?? 'USA', Number(selectedDelay ?? 1))
   const glbScope = selectedRegion === 'GLB'
   const allocation = useQuery({
     queryKey: ['osmosis-candidates', selectedScopeKey, paymentStartDate],
@@ -387,7 +414,6 @@ export function OsmosisAllocatorScreen() {
     staleTime: 60_000,
     retry: false,
   })
-  const candidates = Object.values(candidateCache).flat()
   const scopeCandidates = candidateCache[selectedScopeKey] ?? []
   const eligibleScopeCandidates = scopeCandidates.filter(
     (candidate) =>
@@ -801,21 +827,43 @@ export function OsmosisAllocatorScreen() {
     })
   }, [candidateCache, loadedScopes, review.draftPoints, scopes])
   const activeScopes = scopeStates.filter((scope) => scope.activeCount > 0)
-  const invalidScopes = activeScopes.filter((scope) => !scope.valid)
-  const unknownPoints = candidates.some((candidate) => !candidate.pointsReported)
-  const invalidPointValues = candidates.some((candidate) => {
+  const selectedScopeState = scopeStates.find(
+    (scope) => keyOf(scope.region, scope.delay) === selectedScopeKey,
+  )
+  const selectedScopeUpdates = scopeCandidates.filter(
+    (candidate) => (review.draftPoints[candidate.alphaId] ?? 0) !== candidate.osmosisPoints,
+  )
+  const selectedScopeUnknownPoints = scopeCandidates.some((candidate) => !candidate.pointsReported)
+  const selectedScopeInvalidPointValues = scopeCandidates.some((candidate) => {
     const value = review.draftPoints[candidate.alphaId] ?? 0
     return !Number.isInteger(value) || value < 0 || value > SCOPE_TARGET
   })
-  const updates = candidates.filter(
-    (candidate) => (review.draftPoints[candidate.alphaId] ?? 0) !== candidate.osmosisPoints,
-  )
-  const planValid =
-    activeScopes.length >= MIN_SCOPES &&
-    invalidScopes.length === 0 &&
-    !unknownPoints &&
-    !invalidPointValues &&
-    activeScopes.every((scope) => scope.activeCount === ALPHAS_PER_SCOPE)
+  const selectedScopePlanValid =
+    selectedScopeState?.activeCount === ALPHAS_PER_SCOPE &&
+    selectedScopeState.draftPoints === SCOPE_TARGET &&
+    !selectedScopeUnknownPoints &&
+    !selectedScopeInvalidPointValues
+  const existingScopeAllocationCount = scopeCandidates.filter(
+    (candidate) => candidate.osmosisPoints > 0,
+  ).length
+  const submitBlockers = [
+    ...(!scopeCandidates.length ? ['Load this scope’s Alpha allocation before submitting.'] : []),
+    ...(selectedScopeUnknownPoints
+      ? ['Some current Alpha point values in this scope could not be verified.']
+      : []),
+    ...(selectedScopeInvalidPointValues
+      ? ['Point values in this scope must be whole numbers from 0 to 100,000.']
+      : []),
+    ...(selectedScopeState?.activeCount !== ALPHAS_PER_SCOPE
+      ? [`${selectedScopeLabel} needs exactly ${ALPHAS_PER_SCOPE} allocated Alphas.`]
+      : []),
+    ...(selectedScopeState?.draftPoints !== SCOPE_TARGET
+      ? [`${selectedScopeLabel} needs exactly ${fmt.int(SCOPE_TARGET)} points.`]
+      : []),
+    ...(selectedScopeUpdates.length === 0
+      ? ['There are no point changes in this scope to submit.']
+      : []),
+  ]
   const scopeColumns: Column<ScopePlanRow>[] = [
     {
       key: 'scope',
@@ -850,29 +898,44 @@ export function OsmosisAllocatorScreen() {
               ? `Needs exactly ${ALPHAS_PER_SCOPE} alphas`
               : 'Needs exactly 100,000 points',
     },
+    {
+      key: 'lastAllocated',
+      header: 'Last allocated (harness)',
+      width: 'minmax(180px,1fr)',
+      cell: (scope) => {
+        const date = review.allocatedAtByScope[keyOf(scope.region, scope.delay)]
+        return date ? allocationDateLabel(date) : 'Not recorded here'
+      },
+    },
   ]
 
   const save = useMutation({
     mutationFn: async () => {
-      const applied: string[] = []
+      const applied: Record<string, number> = {}
       const failed: { alphaId: string; message: string }[] = []
-      for (const candidate of updates) {
+      const setPoints = async (candidate: OsmosisCandidate, points: number) => {
         try {
-          await osmosisAllocator.setPoints(
-            candidate.alphaId,
-            review.draftPoints[candidate.alphaId] ?? 0,
-          )
-          applied.push(candidate.alphaId)
+          await osmosisAllocator.setPoints(candidate.alphaId, points)
+          applied[candidate.alphaId] = points
         } catch (error) {
-          failed.push({ alphaId: candidate.alphaId, message: errorMessage(error) })
+          failed.push({ alphaId: candidate.alphaId, message: allocationErrorMessage(error) })
         }
+      }
+      for (const candidate of scopeCandidates.filter((row) => row.osmosisPoints > 0)) {
+        await setPoints(candidate, 0)
+      }
+      if (failed.length) return { applied, failed }
+
+      for (const candidate of scopeCandidates) {
+        const points = review.draftPoints[candidate.alphaId] ?? 0
+        if (points > 0) await setPoints(candidate, points)
       }
       return { applied, failed }
     },
     onSuccess: ({ applied, failed }) => {
       setConfirmOpen(false)
-      if (applied.length) {
-        const appliedIds = new Set(applied)
+      const appliedIds = new Set(Object.keys(applied))
+      if (appliedIds.size) {
         setCandidateCache((current) =>
           Object.fromEntries(
             Object.entries(current).map(([scope, rows]) => [
@@ -881,7 +944,7 @@ export function OsmosisAllocatorScreen() {
                 appliedIds.has(candidate.alphaId)
                   ? {
                       ...candidate,
-                      osmosisPoints: review.draftPoints[candidate.alphaId] ?? 0,
+                      osmosisPoints: applied[candidate.alphaId] ?? candidate.osmosisPoints,
                       pointsReported: true,
                     }
                   : candidate,
@@ -889,15 +952,24 @@ export function OsmosisAllocatorScreen() {
             ]),
           ),
         )
+        if (!failed.length) {
+          const now = new Date()
+          const localDate = [
+            now.getFullYear(),
+            String(now.getMonth() + 1).padStart(2, '0'),
+            String(now.getDate()).padStart(2, '0'),
+          ].join('-')
+          review.setScopeAllocatedAt(selectedScopeKey, localDate)
+        }
         void client.invalidateQueries({ queryKey: ['osmosis-candidates'] })
         void client.invalidateQueries({ queryKey: ['osmosis-scopes'] })
       }
       if (failed.length) {
         toast.error(`${failed.length} Osmosis updates failed`, {
-          description: `${applied.length} saved. First failure: ${failed[0]?.message}`,
+          description: `${appliedIds.size} updates were confirmed. First failure: ${failed[0]?.message}`,
         })
       } else {
-        toast.success(`Saved ${applied.length} Osmosis point updates`)
+        toast.success(`Saved ${appliedIds.size} Osmosis point updates`)
       }
     },
   })
@@ -1119,7 +1191,7 @@ export function OsmosisAllocatorScreen() {
         <>
           <Panel
             title="Scope requirements"
-            description={`${activeScopes.length} active scopes · ${MIN_SCOPES} required · Exactly ${ALPHAS_PER_SCOPE} alphas and ${fmt.int(SCOPE_TARGET)} total points in each active scope`}
+            description={`Scopes are submitted independently: exactly ${ALPHAS_PER_SCOPE} Alphas and ${fmt.int(SCOPE_TARGET)} points per scope. Overall Osmosis eligibility requires ${MIN_SCOPES} valid scopes.`}
           >
             <DataTable
               rows={scopeStates}
@@ -1131,17 +1203,15 @@ export function OsmosisAllocatorScreen() {
             />
           </Panel>
 
-          {(unknownPoints ||
-            activeScopes.length < MIN_SCOPES ||
-            invalidScopes.length > 0 ||
-            invalidPointValues) && (
-            <Notice tone="warn" title="Allocation plan needs attention">
-              {unknownPoints && 'Some per-alpha point values could not be verified. '}
-              {invalidPointValues && 'Point values must be whole numbers from 0 to 100,000. '}
-              {activeScopes.length < MIN_SCOPES &&
-                `Add scopes until at least ${MIN_SCOPES} are active. `}
-              {invalidScopes.length > 0 &&
-                `${invalidScopes.length} active scopes need adjustment; see the scope table above.`}
+          {activeScopes.length < MIN_SCOPES && (
+            <Notice tone="info" title="Overall Osmosis eligibility">
+              {`You currently have ${activeScopes.length} active scopes. The platform requires ${MIN_SCOPES} valid scopes overall, but this does not block submitting the selected scope.`}
+            </Notice>
+          )}
+          {stage === 'review' && scopeCandidates.length > 0 && !selectedScopePlanValid && (
+            <Notice tone="warn" title={`${selectedScopeLabel} allocation is not ready`}>
+              {submitBlockers.join(' ')} Complete this scope, then submit it independently; other
+              scopes do not need to be ready first.
             </Notice>
           )}
 
@@ -1295,11 +1365,13 @@ export function OsmosisAllocatorScreen() {
                 <div className="flex flex-wrap gap-2">
                   <Button
                     variant="secondary"
-                    disabled={!planValid || updates.length === 0 || save.isPending}
+                    disabled={
+                      !selectedScopePlanValid || selectedScopeUpdates.length === 0 || save.isPending
+                    }
                     loading={save.isPending}
                     onClick={() => setConfirmOpen(true)}
                   >
-                    Review and apply changes
+                    Review {selectedScopeLabel} allocation
                   </Button>
                   <Button
                     variant="primary"
@@ -1549,10 +1621,17 @@ export function OsmosisAllocatorScreen() {
               </Panel>
               {stage2Job?.status === 'complete' && recommendedIds.length === ALPHAS_PER_SCOPE && (
                 <Panel
-                  title="Best 10 · proposed allocation"
+                  title={`Best 10 · proposed allocation · ${selectedScopeLabel}`}
                   description="The harness ranks after-cost Sharpe first (falling back to MaxTrade Sharpe, then gross Sharpe when unavailable), applies robustness and turnover penalties, and greedily reduces overlap using rerun PnL correlations. Points are staged only; approve before anything is sent to BRAIN."
                   bodyClassName="flex flex-col gap-3"
                 >
+                  <Notice tone="info" title={`${selectedScopeLabel} scope impact`}>
+                    On approval, all {fmt.int(existingScopeAllocationCount)} currently allocated
+                    Alpha{existingScopeAllocationCount === 1 ? '' : 's'} in this exact
+                    region-and-delay scope will first be set to zero, then the proposed ten will be
+                    assigned their points. Other scopes are unchanged unless you separately staged
+                    changes there.
+                  </Notice>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Metric
                       label="Equal-weight combo after-cost Sharpe · 5 bps"
@@ -1572,8 +1651,25 @@ export function OsmosisAllocatorScreen() {
                       {
                         key: 'alpha',
                         header: 'Alpha',
-                        width: 'minmax(160px,1fr)',
-                        cell: (candidate) => candidate.name || candidate.alphaId,
+                        width: 'minmax(190px,1fr)',
+                        cell: (candidate) => (
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="num truncate" title={candidate.alphaId}>
+                              {candidate.alphaId}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="shrink-0"
+                              aria-label={`Preview Alpha ${candidate.alphaId}`}
+                              title={`Preview ${candidate.alphaId}`}
+                              onClick={() => setPreviewAlphaId(candidate.alphaId)}
+                            >
+                              <EyeIcon />
+                              Preview
+                            </Button>
+                          </div>
+                        ),
                       },
                       {
                         key: 'afterCost',
@@ -1618,10 +1714,19 @@ export function OsmosisAllocatorScreen() {
                     label={`${selectedScopeKey} proposed Osmosis allocation`}
                     rowHeight={42}
                   />
+                  {submitBlockers.length > 0 && (
+                    <Notice tone="warn" title="Review cannot be submitted yet">
+                      {submitBlockers.join(' ')}
+                    </Notice>
+                  )}
                   <div className="flex justify-end">
                     <Button
                       variant="primary"
-                      disabled={!planValid || updates.length === 0 || save.isPending}
+                      disabled={
+                        !selectedScopePlanValid ||
+                        selectedScopeUpdates.length === 0 ||
+                        save.isPending
+                      }
                       loading={save.isPending}
                       onClick={() => setConfirmOpen(true)}
                     >
@@ -1644,14 +1749,20 @@ export function OsmosisAllocatorScreen() {
           <Confirm
             open={confirmOpen}
             onOpenChange={setConfirmOpen}
-            title={`Apply ${fmt.int(updates.length)} Osmosis point changes?`}
+            title={`Apply ${fmt.int(selectedScopeUpdates.length)} ${selectedScopeLabel} point changes?`}
             confirmLabel="Apply to BRAIN"
             pending={save.isPending}
             onConfirm={() => save.mutate()}
           >
             This sends individual Osmosis point updates to BRAIN. They can be changed again, but
-            only the allocation locked Sunday at 23:59 EST is used for future weekly combos. Scope
-            checks pass for the staged plan; review each point value above before confirming.
+            only the allocation locked Sunday at 23:59 EST is used for future weekly combos.
+            {` ${selectedScopeLabel}`} is validated and submitted independently. For this scope,
+            {` ${fmt.int(existingScopeAllocationCount)} currently allocated Alpha`}
+            {existingScopeAllocationCount === 1 ? ' will' : 's will'} first be assigned zero, then
+            the proposed ten-Alpha mix will be applied to this scope. Other scopes are not cleared
+            unless they were separately changed in the staged plan. BRAIN receives these as
+            individual updates; if any zeroing update fails, the new points will not be applied.
+            Other failures may still leave a partial change, which the page will report.
           </Confirm>
           <Confirm
             open={runConfirmOpen}

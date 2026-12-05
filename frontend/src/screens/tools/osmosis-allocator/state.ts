@@ -42,6 +42,7 @@ interface OsmosisReview {
   shortlistedByScope: Record<string, string[]>
   selectedByScope: Record<string, string[]>
   viewByScope: Record<string, OsmosisCandidateView>
+  allocatedAtByScope: Record<string, string>
   draftPoints: Record<string, number>
   setActiveScope: (scope: string) => void
   setStage: (scope: string, stage: OsmosisReviewStage) => void
@@ -68,6 +69,7 @@ interface OsmosisReview {
   setShortlisted: (scope: string, alphaId: string, marked: boolean) => void
   setSelected: (scope: string, alphaId: string, selected: boolean) => void
   setView: (scope: string, view: OsmosisCandidateView) => void
+  setScopeAllocatedAt: (scope: string, date: string) => void
   setPoints: (alphaId: string, points: number) => void
   setPointsMany: (points: Record<string, number>) => void
 }
@@ -85,6 +87,7 @@ export const useOsmosisReview = create<OsmosisReview>()(
       shortlistedByScope: {},
       selectedByScope: {},
       viewByScope: {},
+      allocatedAtByScope: {},
       draftPoints: {},
       setActiveScope: (activeScopeKey) => set({ activeScopeKey }),
       setStage: (scope, stage) =>
@@ -227,6 +230,10 @@ export const useOsmosisReview = create<OsmosisReview>()(
         }),
       setView: (scope, view) =>
         set((state) => ({ viewByScope: { ...state.viewByScope, [scope]: view } })),
+      setScopeAllocatedAt: (scope, date) =>
+        set((state) => ({
+          allocatedAtByScope: { ...state.allocatedAtByScope, [scope]: date },
+        })),
       setPoints: (alphaId, points) =>
         set((state) => ({ draftPoints: { ...state.draftPoints, [alphaId]: points } })),
       setPointsMany: (points) =>

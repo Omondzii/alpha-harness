@@ -245,11 +245,20 @@ async def update_osmosis_points(
     if not current.get("status") or current.get("status") == "UNSUBMITTED":
         raise refuse(409, "alpha_not_submitted", "Osmosis points can only be set on submitted Alphas.")
     updated = await state.endpoints.update_alpha(
-        alpha_id, {"osmosisPoints": body.osmosis_points}
+        alpha_id,
+        {"osmosisPoints": body.osmosis_points or None},
     )
     if "osmosisPoints" not in updated:
         updated = await state.endpoints.alpha_body(alpha_id)
-    applied = updated.get("osmosisPoints")
+    if "osmosisPoints" not in updated:
+        raise refuse(
+            502,
+            "osmosis_points_unconfirmed",
+            "BRAIN did not confirm the Osmosis point value after the update.",
+        )
+    applied = updated["osmosisPoints"]
+    if applied is None and body.osmosis_points == 0:
+        return OsmosisPointsSaved(alpha_id=alpha_id, osmosis_points=0)
     if not isinstance(applied, int | float) or isinstance(applied, bool):
         raise refuse(
             502,

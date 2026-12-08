@@ -335,6 +335,18 @@ class BrainEndpoints:
         r = await self.client.request("GET", "/users/self/consultant/summary")
         return r.body if isinstance(r.body, dict) else {}
 
+    async def themes(self) -> list[dict[str, Any]]:
+        """Themes available to the authenticated user."""
+        r = await self.client.request("GET", "/users/self/themes")
+        body = r.body
+        if isinstance(body, list):
+            rows = body
+        elif isinstance(body, dict):
+            rows = body.get("results", [])
+        else:
+            rows = []
+        return [row for row in rows if isinstance(row, dict)]
+
     # -- competitions ----------------------------------------------------
 
     async def competitions(self) -> list[dict[str, Any]]:

@@ -63,6 +63,11 @@ export function DashboardScreen() {
     queryFn: consultant.summary,
     staleTime: 10 * 60 * 1000,
   })
+  const consultantThemes = useQuery({
+    queryKey: ['consultant-themes'],
+    queryFn: consultant.themes,
+    staleTime: 10 * 60 * 1000,
+  })
   useRefetchOn('simulations', ['today'], 10_000)
   const sims = day.data?.simulations
   const submissions = useQuery({
@@ -211,7 +216,7 @@ export function DashboardScreen() {
         />
       </div>
 
-      <ConsultantSummaryPanel query={consultantSummary} />
+      <ConsultantSummaryPanel query={consultantSummary} themesQuery={consultantThemes} />
 
       <WorkInFlight />
       <Panel
@@ -433,8 +438,10 @@ function recurringMetrics(history: ConsultantQuarter[]): HistoryMetric[] {
 
 function ConsultantSummaryPanel({
   query,
+  themesQuery,
 }: {
   query: ReturnType<typeof useQuery<Awaited<ReturnType<typeof consultant.summary>>>>
+  themesQuery: ReturnType<typeof useQuery<Awaited<ReturnType<typeof consultant.themes>>>>
 }) {
   const history = useMemo(() => {
     const performance = query.data?.performance
@@ -485,6 +492,96 @@ function ConsultantSummaryPanel({
       ) : (
         <Empty title="No consultant metrics returned" />
       )}
+      <Disclosure
+        summary={
+          themesQuery.data
+            ? `BRAIN Themes (${fmt.int(themesQuery.data.themes.length)})`
+            : 'BRAIN Themes'
+        }
+        className="mt-4"
+      >
+        {themesQuery.isPending ? (
+          <Skeleton className="h-16 w-full" label="Loading BRAIN themes" />
+        ) : themesQuery.isError ? (
+          <ErrorNotice error={themesQuery.error} title="BRAIN themes could not load" />
+        ) : themesQuery.data.themes.length === 0 ? (
+          <Empty title="No themes available" />
+        ) : (
+          <ul className="divide-y divide-hairline">
+            {themesQuery.data.themes.map((theme) => {
+              const description = theme.description ? themeText(theme.description) : ''
+              const requirements = theme.requirements ? themeText(theme.requirements) : ''
+              const datasets = theme.recommendedDatasets ?? []
+              const articles = theme.recommendedArticles ?? []
+              return (
+                <li key={theme.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
+                  <h3 className="text-body font-medium text-ink">{theme.name}</h3>
+                  <p className="whitespace-pre-wrap text-body-compact text-ink-subtle">
+                    {description || 'No description provided by BRAIN.'}
+                  </p>
+                  {requirements && (
+                    <p className="whitespace-pre-wrap text-body-compact text-ink-subtle">
+                      <span className="font-medium text-ink">Requirements: </span>
+                      {requirements}
+                    </p>
+                  )}
+                  {datasets.length > 0 && (
+                    <div className="flex flex-col gap-2 pt-2">
+                      <p className="text-body-compact font-semibold text-ink">
+                        Recommended datasets{' '}
+                        <span className="num text-ink-subtle">
+                          {fmt.int(datasets.length)}
+                        </span>
+                      </p>
+                      <ul className="flex flex-wrap gap-1.5">
+                        {datasets.map((dataset) => (
+                          <li
+                            key={dataset.id}
+                          >
+                            <button
+                              type="button"
+                              className="rounded-xs border border-hairline bg-surface-2 px-2 py-1 text-body-compact text-link transition-colors hover:border-hairline-strong hover:bg-surface-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                              title={`Copy dataset ID ${dataset.id}`}
+                              aria-label={`Copy dataset ID ${dataset.id} (${dataset.name})`}
+                              onClick={() =>
+                                void navigator.clipboard.writeText(dataset.id).then(
+                                  () => toast.success(`Copied ${dataset.id}`),
+                                  (error: unknown) =>
+                                    toast.error(`Could not copy ${dataset.id}`, {
+                                      description: errorMessage(error),
+                                    }),
+                                )
+                              }
+                            >
+                              {dataset.name}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {articles.length > 0 && (
+                    <div className="flex flex-col gap-1 pt-2">
+                      <p className="text-body-compact font-semibold text-ink">
+                        Recommended articles
+                      </p>
+                      <ul className="list-inside list-disc text-body-compact text-link">
+                        {articles.map((article) => (
+                          <li key={article.url}>
+                            <a href={article.url} target="_blank" rel="noreferrer">
+                              {article.title}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </Disclosure>
       {!query.isPending && !query.isError && allValues.length > 0 && (
         <Disclosure
           summary={`All BRAIN summary values (${fmt.int(allValues.length)})`}
@@ -501,6 +598,17 @@ function ConsultantSummaryPanel({
         </Disclosure>
       )}
     </Panel>
+  )
+}
+
+function themeText(html: string): string {
+  const withLineBreaks = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|li|div)>/gi, '\n')
+  return (
+    new DOMParser()
+      .parseFromString(withLineBreaks, 'text/html')
+      .body.textContent?.replace(/\r\n?/g, '\n')
+      .replace(/\n[\t ]*\n+/g, '\n')
+      .trim() ?? ''
   )
 }
 

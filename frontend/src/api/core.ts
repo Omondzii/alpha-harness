@@ -92,6 +92,8 @@ export interface ConsultantSummary {
 export const consultant = {
   /** Quarter-by-quarter consultant metrics from BRAIN. */
   summary: () => http.get<ConsultantSummary>('/api/consultant/summary'),
+  /** Themes available to this account, including their descriptions. */
+  themes: () => http.get<Schemas['ConsultantThemes']>('/api/consultant/themes'),
 }
 
 export const auth = {

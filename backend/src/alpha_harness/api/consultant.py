@@ -65,10 +65,82 @@ class OsmosisPointsSaved(Out):
     osmosis_points: int
 
 
+class ThemeDataset(Out):
+    id: str
+    name: str
+
+
+class ThemeArticle(Out):
+    title: str
+    url: str
+
+
+class ConsultantTheme(Out):
+    id: str
+    name: str
+    description: str | None
+    requirements: str | None
+    recommended_datasets: list[ThemeDataset] = Field(default_factory=list)
+    recommended_articles: list[ThemeArticle] = Field(default_factory=list)
+
+
+class ConsultantThemes(Out):
+    themes: list[ConsultantTheme]
+
+
 @router.get("/summary")
 async def summary(state: State) -> dict[str, Any]:
     """Return BRAIN's consultant summary unchanged; its response schema is undocumented."""
     return await state.endpoints.consultant_summary()
+
+
+@router.get("/themes")
+async def themes(state: State) -> ConsultantThemes:
+    """Themes available to this account, with their descriptions."""
+    records = await state.endpoints.themes()
+    return ConsultantThemes(
+        themes=[
+            ConsultantTheme(
+                id=str(record.get("id") or record.get("name") or index),
+                name=str(record.get("name") or record.get("title") or record.get("id") or "Theme"),
+                description=_theme_text(record, "multiplierDescription", "description"),
+                requirements=_theme_text(record, "requirements"),
+                recommended_datasets=_theme_datasets(record),
+                recommended_articles=_theme_articles(record),
+            )
+            for index, record in enumerate(records)
+        ]
+    )
+
+
+def _theme_text(record: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _theme_datasets(record: dict[str, Any]) -> list[ThemeDataset]:
+    datasets = record.get("recommendedDatasets")
+    if not isinstance(datasets, list):
+        return []
+    return [
+        ThemeDataset(id=str(dataset["id"]), name=str(dataset["name"]))
+        for dataset in datasets
+        if isinstance(dataset, dict) and dataset.get("id") and dataset.get("name")
+    ]
+
+
+def _theme_articles(record: dict[str, Any]) -> list[ThemeArticle]:
+    articles = record.get("recommendedArticles")
+    if not isinstance(articles, list):
+        return []
+    return [
+        ThemeArticle(title=str(article["title"]), url=str(article["url"]))
+        for article in articles
+        if isinstance(article, dict) and article.get("title") and article.get("url")
+    ]
 
 
 @router.get("/allocations")

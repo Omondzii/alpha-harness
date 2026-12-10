@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Alpha Harness Workstation
-description: "The design system of Alpha Harness, a local-first quant workstation for WorldQuant BRAIN. A near-black canvas with a four-step surface ladder, hairline rules, and a shadow only under what floats; one chromatic accent, lavender, reserved for execution, focus and selection; every other hue earned by data — profit, loss, core status, operator category. Type is a six-step scale that stops at 20px for everything but the Dashboard's one sentence, because the screens are dense grids of figures rather than pages of prose. Figures are mono and tabular wherever they can be compared. Nothing decorative: if a colour appears, a number or a state put it there."
+description: "The design system of Alpha Harness, a local-first quant workstation for WorldQuant BRAIN. A near-black canvas with a four-step surface ladder, hairline rules, and a shadow only under what floats; lavender reserved for execution, focus and selection; a muted cerulean, pale-sky, taupe and golden-pollen palette for BRAIN themes; every other hue earned by data — profit, loss, core status, operator category. Type is a six-step scale that stops at 20px for everything but the Dashboard's one sentence, because the screens are dense grids of figures rather than pages of prose. Figures are mono and tabular wherever they can be compared. Nothing decorative: if a colour appears, a number or a state put it there."
 
 colors:
   primary: "#5e6ad2"
@@ -28,6 +28,10 @@ colors:
   status-queued: "#8a8f98"
   status-warning: "#f59e0b"
   status-idle: "#23252a"
+  theme-cerulean: "#2274A5"
+  theme-pale-sky: "#CAD8DE"
+  theme-taupe: "#816C61"
+  theme-golden-pollen: "#FFCB47"
 
 typography:
   caption:
@@ -115,6 +119,22 @@ components:
     textColor: "{colors.ink}"
     typography: "{typography.title}"
     padding: "{spacing.md}"
+  theme-title:
+    backgroundColor: "{colors.theme-cerulean}"
+    textColor: "{colors.theme-pale-sky}"
+    rounded: "{rounded.sm}"
+  theme-multiplier:
+    backgroundColor: "{colors.surface-2}"
+    textColor: "{colors.theme-golden-pollen}"
+    rounded: "{rounded.xs}"
+  theme-pool-tag:
+    backgroundColor: "{colors.theme-taupe}"
+    textColor: "{colors.theme-pale-sky}"
+    rounded: "{rounded.xs}"
+  theme-dataset-chip:
+    backgroundColor: "{colors.theme-cerulean}"
+    textColor: "{colors.theme-pale-sky}"
+    rounded: "{rounded.sm}"
   rule:
     backgroundColor: "{colors.hairline}"
     height: 1px
@@ -330,6 +350,9 @@ mix over a named surface:
 - **`category-*`** — the six Template Lab operator categories (cross-sectional, time-series,
   group, arithmetic, logical, transformational), each a generated hue at 10% for the fill and 45%
   for the edge over `surface-2`. They identify a taxonomy and carry no judgement.
+- **`theme-*`** — BRAIN theme accents adapted from the Cerulean, Pale Sky, Taupe and Golden Pollen
+  palette. Muted surface mixes and soft edges preserve their character without overwhelming the
+  dark UI.
 - **`pyramid-*`** — eleven steps of `pnl-positive` over `surface-1` (5 → 72%), one per Pyramid
   Multiplier BRAIN offers, mapped from the values actually present rather than an assumed range.
   Deepening rather than diverging: the lowest multiplier is the floor of the payout, not a loss,

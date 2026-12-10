@@ -128,6 +128,10 @@ export const SPEC: Record<string, string> = {
   'status-queued': '#8a8f98',
   'status-warning': '#f59e0b',
   'status-idle': '#23252a',
+  'theme-cerulean': '#2274A5',
+  'theme-pale-sky': '#CAD8DE',
+  'theme-taupe': '#816C61',
+  'theme-golden-pollen': '#FFCB47',
 }
 
 /** Every Tier 1 primitive, name → value, in declaration order. */

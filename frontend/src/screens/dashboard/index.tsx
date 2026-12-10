@@ -513,34 +513,65 @@ function ConsultantSummaryPanel({
               const requirements = theme.requirements ? themeText(theme.requirements) : ''
               const datasets = theme.recommendedDatasets ?? []
               const articles = theme.recommendedArticles ?? []
+              const isPowerPool = theme.name.includes('Power Pool')
+              const multiplier = description.match(/(?:^|\n)\s*-?\s*(\d+(?:\.\d+)?)\s*x\b/i)?.[1]
               return (
-                <li key={theme.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
-                  <h3 className="text-body font-medium text-ink">{theme.name}</h3>
-                  <p className="whitespace-pre-wrap text-body-compact text-ink-subtle">
-                    {description || 'No description provided by BRAIN.'}
-                  </p>
-                  {requirements && (
-                    <p className="whitespace-pre-wrap text-body-compact text-ink-subtle">
-                      <span className="font-medium text-ink">Requirements: </span>
-                      {requirements}
-                    </p>
-                  )}
-                  {datasets.length > 0 && (
-                    <div className="flex flex-col gap-2 pt-2">
-                      <p className="text-body-compact font-semibold text-ink">
-                        Recommended datasets{' '}
-                        <span className="num text-ink-subtle">
-                          {fmt.int(datasets.length)}
-                        </span>
+                <li key={theme.id} className="flex flex-col gap-4 py-4 first:pt-1 last:pb-1">
+                  <header className="flex flex-wrap items-center gap-2">
+                    <div
+                      className={`inline-flex max-w-full flex-wrap items-center gap-2 rounded-sm border px-2 py-1.5 ${
+                        isPowerPool
+                          ? 'border-hairline-strong bg-surface-2 text-ink'
+                          : 'border-theme-cerulean-edge bg-theme-cerulean text-theme-pale-sky'
+                      }`}
+                    >
+                      {isPowerPool && (
+                        <Badge className="border border-theme-taupe-edge bg-theme-taupe text-theme-pale-sky">
+                          Power Pool
+                        </Badge>
+                      )}
+                      {multiplier && (
+                        <Badge className="border border-theme-golden-pollen-edge bg-theme-golden-pollen-fill text-theme-golden-pollen">
+                          ×{multiplier}
+                        </Badge>
+                      )}
+                      <h3 className="text-body font-semibold">{theme.name}</h3>
+                    </div>
+                  </header>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <section className="min-w-0 border-l-2 border-hairline-strong pl-3">
+                      <h4 className="text-caption font-semibold uppercase tracking-wide text-ink-subtle">
+                        Multiplier
+                      </h4>
+                      <p className="mt-1 whitespace-pre-wrap text-body-compact text-ink-muted">
+                        {description || 'No description provided by BRAIN.'}
                       </p>
+                    </section>
+                    {requirements && (
+                      <section className="min-w-0 border-l-2 border-hairline-strong pl-3">
+                        <h4 className="text-caption font-semibold uppercase tracking-wide text-ink-subtle">
+                          Requirements
+                        </h4>
+                        <p className="mt-1 whitespace-pre-wrap text-body-compact text-ink-muted">
+                          {requirements}
+                        </p>
+                      </section>
+                    )}
+                  </div>
+                  {datasets.length > 0 && (
+                    <section className="flex flex-col gap-2 border-t border-hairline-subtle pt-3">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-caption font-semibold uppercase tracking-wide text-ink-subtle">
+                          Recommended datasets
+                        </h4>
+                        <Badge tone="muted">{fmt.int(datasets.length)}</Badge>
+                      </div>
                       <ul className="flex flex-wrap gap-1.5">
                         {datasets.map((dataset) => (
-                          <li
-                            key={dataset.id}
-                          >
+                          <li key={dataset.id}>
                             <button
                               type="button"
-                              className="rounded-xs border border-hairline bg-surface-2 px-2 py-1 text-body-compact text-link transition-colors hover:border-hairline-strong hover:bg-surface-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                              className="inline-flex items-center rounded-sm border border-theme-cerulean-edge bg-theme-cerulean px-2.5 py-1.5 text-body-compact text-theme-pale-sky transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                               title={`Copy dataset ID ${dataset.id}`}
                               aria-label={`Copy dataset ID ${dataset.id} (${dataset.name})`}
                               onClick={() =>
@@ -558,23 +589,28 @@ function ConsultantSummaryPanel({
                           </li>
                         ))}
                       </ul>
-                    </div>
+                    </section>
                   )}
                   {articles.length > 0 && (
-                    <div className="flex flex-col gap-1 pt-2">
-                      <p className="text-body-compact font-semibold text-ink">
+                    <section className="flex flex-col gap-2 border-t border-hairline-subtle pt-3">
+                      <h4 className="text-caption font-semibold uppercase tracking-wide text-ink-subtle">
                         Recommended articles
-                      </p>
-                      <ul className="list-inside list-disc text-body-compact text-link">
+                      </h4>
+                      <ul className="flex flex-col gap-1 text-body-compact">
                         {articles.map((article) => (
                           <li key={article.url}>
-                            <a href={article.url} target="_blank" rel="noreferrer">
+                            <a
+                              className="text-theme-pale-sky underline-offset-2 hover:underline"
+                              href={article.url}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
                               {article.title}
                             </a>
                           </li>
                         ))}
                       </ul>
-                    </div>
+                    </section>
                   )}
                 </li>
               )

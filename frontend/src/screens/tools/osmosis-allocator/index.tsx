@@ -496,7 +496,6 @@ export function OsmosisAllocatorScreen() {
       const saved = savedRuns[alphaId]?.findLast((run) => run.runId === runId)
       return saved?.status === 'complete' || saved?.status === 'failed'
     }).length
-    let nextIndex = 0
     let taskId = stage2Job.simulationTask
 
     const updateRun = (alphaId: string, update: Partial<OsmosisStage2Run>) =>
@@ -737,51 +736,88 @@ export function OsmosisAllocatorScreen() {
       }
     }
 
-    const runWorkers = async () => {
+    const runBulk = async () => {
       if (!taskId) {
         taskId = (await alphaApi.createStage2Task(stage2Job.cores || 2)).task
         updateJob({ simulationTask: taskId })
       }
-      const worker = async () => {
-        while (true) {
+
+      const savedRuns = useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey] ?? {}
+      const queueIds = stage2Job.alphaIds.filter((alphaId) => {
+        const attempt = savedRuns[alphaId]?.findLast((run) => run.runId === runId)
+        return attempt?.status === 'queued' || attempt?.status === 'submitting'
+      })
+      const existingRunning = stage2Job.alphaIds.flatMap((alphaId) => {
+        const attempt = savedRuns[alphaId]?.findLast((run) => run.runId === runId)
+        return attempt?.status === 'running' && attempt.recordId !== null
+          ? [{ alphaId, recordId: attempt.recordId }]
+          : []
+      })
+
+      const accepted = queueIds.length
+        ? await alphaApi.simulateStage2Bulk(taskId, queueIds)
+        : { outcomes: [] }
+      const watch = async (alphaId: string, recordId: number) => {
+        const currentJob = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
+        if (!currentJob || currentJob.runId !== runId || currentJob.status !== 'running') return
+
+        let record = await alphaApi.simulation(recordId)
+        while (ACTIVE_SIMULATION_STATUSES.has(record.status)) {
           const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
           if (!current || current.runId !== runId || current.status !== 'running') return
-          const index = nextIndex
-          nextIndex += 1
-          if (index >= stage2Job.alphaIds.length) return
-          const alphaId = stage2Job.alphaIds[index]
-          const attempt = alphaId
-            ? (
-                useOsmosisReview.getState().stage2RunsByScope[selectedScopeKey]?.[alphaId] ?? []
-              ).findLast((run) => run.runId === runId)
-            : undefined
-          if (attempt?.status === 'complete' || attempt?.status === 'failed') continue
-          await processStep(index)
+          await new Promise((resolve) => window.setTimeout(resolve, SIMULATION_POLL_MS))
+          record = await alphaApi.simulation(recordId)
         }
+        if (!['COMPLETE', 'WARNING', 'SKIPPED'].includes(record.status) || !record.alphaId) {
+          updateRun(alphaId, {
+            status: 'failed',
+            resultAlphaId: record.alphaId,
+            message: record.message || `Simulation ended with status ${record.status}.`,
+          })
+          advance(record.message || `Simulation ended with status ${record.status}.`)
+          return
+        }
+
+        const result = await alphaApi.page(record.alphaId)
+        let afterCostSharpe: number | null = null
+        let resultMessage: string | null = record.message
+        try {
+          const afterCost = await alphaApi.afterCost(record.alphaId, 5)
+          afterCostSharpe = afterCost.afterCost?.inSample?.sharpe ?? null
+        } catch (error) {
+          resultMessage = `After-cost metrics unavailable: ${errorMessage(error)}`
+        }
+        updateRun(alphaId, {
+          status: 'complete',
+          resultAlphaId: record.alphaId,
+          message: resultMessage,
+          sharpe: result.alpha.inSample?.sharpe ?? null,
+          investabilitySharpe: result.alpha.investability?.sharpe ?? null,
+          afterCostSharpe,
+          turnover: result.alpha.inSample?.turnover ?? null,
+          drawdown: result.alpha.inSample?.drawdown ?? null,
+        })
+        advance()
       }
-      await Promise.all(
-        Array.from(
-          {
-            length: Math.max(
-              1,
-              Math.floor(
-                Math.min(3, stage2Job.cores || 2) / (selectedScopeKey.startsWith('GLB|') ? 2 : 1),
-              ),
-            ),
-          },
-          worker,
-        ),
-      )
+
+      await Promise.all([
+        ...existingRunning.map(({ alphaId, recordId }) => watch(alphaId, recordId)),
+        ...accepted.outcomes.map((outcome) => {
+          updateRun(outcome.alphaId, {
+            status: 'running',
+            recordId: outcome.recordId,
+            resultAlphaId: outcome.alphaIdResult,
+          })
+          return watch(outcome.alphaId, outcome.recordId)
+        }),
+      ])
+
       const current = useOsmosisReview.getState().stage2JobsByScope[selectedScopeKey]
-      if (
-        current?.runId === runId &&
-        current.status === 'running' &&
-        nextIndex >= stage2Job.alphaIds.length
-      ) {
+      if (current?.runId === runId && current.status === 'running') {
         await processStep(stage2Job.alphaIds.length)
       }
     }
-    void runWorkers()
+    void runBulk()
       .catch((error) =>
         updateJob({
           status: 'paused',

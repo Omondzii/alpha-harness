@@ -19,6 +19,17 @@ export type AlphaLineage = Schemas['AlphaLineage']
 export type AlphaProperties = Schemas['AlphaProperties']
 export type FocusSimulationAccepted = Schemas['FocusSimulationAccepted']
 export type SimulationRow = Schemas['SimulationRow']
+
+export type Stage2BulkOutcome = {
+  alphaId: string
+  recordId: number
+  status: string
+  alphaIdResult: string | null
+}
+
+export type Stage2BulkAccepted = {
+  outcomes: Stage2BulkOutcome[]
+}
 /** The Portfolio page's result shape, over a book of one — see `/api/alphas/{id}/after-cost`. */
 export type AfterCost = Schemas['PortfolioResult']
 
@@ -64,6 +75,11 @@ export const alpha = {
     http.post<FocusSimulationAccepted>(`/api/alphas/${id(alphaId)}/simulate`, body),
   createStage2Task: (cores: number) =>
     http.post<{ task: string }>('/api/alphas/stage2-task', { cores }),
+  simulateStage2Bulk: (task: string, alphaIds: string[]) =>
+    http.post<Stage2BulkAccepted>('/api/alphas/stage2-task/simulate', {
+      task,
+      alphaIds,
+    }),
   releaseStage2Task: (task: string) =>
     http.del<{ released: boolean }>(`/api/alphas/stage2-task/${encodeURIComponent(task)}`),
   simulation: (recordId: number) => http.get<SimulationRow>(`/api/simulations/records/${recordId}`),

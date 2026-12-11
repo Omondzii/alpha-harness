@@ -191,6 +191,24 @@ class Stage2TaskCreated(Out):
     task: str
 
 
+class Stage2BulkRequest(BaseModel):
+    model_config = WIRE
+
+    task: str = Field(min_length=1, max_length=64)
+    alpha_ids: list[str] = Field(min_length=1, max_length=200, alias="alphaIds")
+
+
+class Stage2BulkOutcome(Out):
+    alpha_id: str
+    record_id: int
+    status: str
+    alpha_id_result: str | None = None
+
+
+class Stage2BulkAccepted(Out):
+    outcomes: list[Stage2BulkOutcome]
+
+
 class FocusSimulationAccepted(Out):
     record_id: int
     task: str | None
@@ -433,6 +451,92 @@ async def create_stage2_task(body: Stage2TaskRequest, state: State) -> Stage2Tas
     task = f"osmosis:{uuid.uuid4().hex}"
     await state.engine.set_quota(task, body.cores)
     return Stage2TaskCreated(task=task)
+
+
+@router.post("/stage2-task/simulate", status_code=202)
+async def simulate_stage2_bulk(body: Stage2BulkRequest, state: State) -> Stage2BulkAccepted:
+    """Prepare and enqueue a Stage 2 batch as one engine operation."""
+    if not body.task.startswith("osmosis:"):
+        raise refuse(422, "invalid_stage2_task", "This is not an Osmosis Stage 2 task.")
+    if (await state.engine.quotas()).get(body.task, 0) <= 0:
+        raise refuse(409, "stage2_task_inactive", "This Stage 2 task is no longer active.")
+
+    schema = await state.metadata.cached_settings_schema()
+    if schema is None:
+        schema = await state.metadata.refresh_metadata()
+
+    alpha_bodies = await asyncio.gather(
+        *(state.endpoints.alpha_body(alpha_id) for alpha_id in body.alpha_ids)
+    )
+    requests: list[tuple[str, SimulationRequest]] = []
+    for alpha_id, alpha in zip(body.alpha_ids, alpha_bodies, strict=True):
+        source_settings = alpha.get("settings")
+        if not isinstance(source_settings, dict):
+            raise refuse(422, "alpha_settings_invalid", f"Could not read settings for Alpha {alpha_id}.")
+
+        settings = {**source_settings, "maxTrade": "ON", "maxPosition": "OFF"}
+        problems = validate_settings(schema, settings, require_all=True)
+        if problems:
+            raise refuse(
+                422,
+                "alpha_settings_invalid",
+                f"Could not prepare Alpha {alpha_id}: {' '.join(problems)}",
+            )
+
+        try:
+            modeled = SimulationSettings.model_validate(settings)
+            modeled = modeled.model_copy(
+                update={"simulation_mode": FULL_MODE, "visualization": False}
+            )
+        except ValidationError as exc:
+            raise refuse(
+                422,
+                "alpha_settings_invalid",
+                f"Could not prepare Alpha {alpha_id}: {exc}",
+            ) from exc
+
+        if alpha.get("type") == SimulationType.SUPER:
+            selection_block = alpha.get("selection")
+            combo_block = alpha.get("combo")
+            selection = selection_block.get("code") if isinstance(selection_block, dict) else None
+            combo = combo_block.get("code") if isinstance(combo_block, dict) else None
+            if not selection or not combo:
+                raise refuse(422, "alpha_expression_missing", f"Alpha {alpha_id} is missing SuperAlpha expressions.")
+            request = SimulationRequest(
+                type=SimulationType.SUPER,
+                settings=modeled,
+                selection=str(selection),
+                combo=str(combo),
+            )
+        else:
+            regular_block = alpha.get("regular")
+            regular = regular_block.get("code") if isinstance(regular_block, dict) else None
+            if not regular:
+                raise refuse(422, "alpha_expression_missing", f"Alpha {alpha_id} has no expression.")
+            try:
+                parse(str(regular))
+            except ParseError as exc:
+                raise refuse(
+                    422,
+                    "simulation_expression_invalid",
+                    f"Alpha {alpha_id} has an invalid expression: {exc}",
+                ) from exc
+            request = SimulationRequest(settings=modeled, regular=str(regular))
+        requests.append((alpha_id, request))
+
+    result = await state.engine.enqueue([request for _, request in requests], task=body.task)
+    outcomes = result.get("outcomes", [])
+    return Stage2BulkAccepted(
+        outcomes=[
+            Stage2BulkOutcome(
+                alpha_id=alpha_id,
+                record_id=outcome["recordId"],
+                status=outcome["status"],
+                alpha_id_result=outcome.get("alphaId"),
+            )
+            for (alpha_id, _), outcome in zip(requests, outcomes, strict=True)
+        ]
+    )
 
 
 @router.delete("/stage2-task/{task}")

@@ -11,7 +11,7 @@ from enum import StrEnum
 from typing import Any, Self
 
 import msgspec
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -394,6 +394,10 @@ class DataSet(BrainModel):
     themes: list[Any] = Field(default_factory=list)
     pyramid_multiplier: float | None = None
     research_papers: list[Any] = Field(default_factory=list)
+    underutilized: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices("underutilized", "isUnderutilized"),
+    )
 
 
 class FieldRef(msgspec.Struct):

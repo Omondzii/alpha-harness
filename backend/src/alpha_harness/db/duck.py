@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS data_set (
     field_count       INTEGER,
     pyramid_multiplier DOUBLE,
     themes            VARCHAR,
+    underutilized     BOOLEAN,
     instrument_type   VARCHAR NOT NULL,
     region            VARCHAR NOT NULL,
     delay             INTEGER NOT NULL,
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS data_category (
 ALTER TABLE data_field ADD COLUMN IF NOT EXISTS region_coverage INTEGER;
 ALTER TABLE data_field ADD COLUMN IF NOT EXISTS date_coverage DOUBLE;
 ALTER TABLE data_field ADD COLUMN IF NOT EXISTS date_created DATE;
+ALTER TABLE data_set ADD COLUMN IF NOT EXISTS underutilized BOOLEAN;
 
 CREATE INDEX IF NOT EXISTS ix_field_tuple
     ON data_field (instrument_type, region, delay, universe);
@@ -240,6 +242,7 @@ DATASET_COLUMNS = (
     "field_count",
     "pyramid_multiplier",
     "themes",
+    "underutilized",
     "instrument_type",
     "region",
     "delay",
@@ -333,6 +336,7 @@ _ARROW: dict[str, pa.DataType] = {
     "VARCHAR": pa.string(),
     "DOUBLE": pa.float64(),
     "INTEGER": pa.int32(),
+    "BOOLEAN": pa.bool_(),
     "DATE": pa.date32(),
     "TIMESTAMP": pa.timestamp("us", tz="UTC"),
 }

@@ -10,7 +10,7 @@ import { catalog, type DatasetRow } from '@/api/catalog'
 import type { Scope } from '@/api/types'
 import { cn } from '@/lib/cn'
 import { fmt } from '@/lib/format'
-import { Skeleton } from '@/ui/kit'
+import { Badge, Skeleton } from '@/ui/kit'
 import {
   buildTree,
   datasetNames,
@@ -62,7 +62,15 @@ export function useDatasetTree(scope: Scope | null) {
   return useMemo(() => {
     const data = rows.data ?? []
     const names = datasetNames(data)
-    return { tree: buildTree(sourceOf(data)), nameOf: (id: string) => names.get(id) ?? id, ready }
+    const underutilizedIds = new Set(
+      data.filter((row) => row.underutilized).map((row) => row.dataset_id),
+    )
+    return {
+      tree: buildTree(sourceOf(data)),
+      nameOf: (id: string) => names.get(id) ?? id,
+      underutilizedIds,
+      ready,
+    }
   }, [rows.data, ready])
 }
 
@@ -71,12 +79,14 @@ export function DatasetChips({
   tree,
   value,
   nameOf,
+  underutilizedIds,
   onRemove,
   ready = true,
 }: {
   tree: Trunk[]
   value: string[]
   nameOf: (id: string) => string
+  underutilizedIds?: ReadonlySet<string> | undefined
   onRemove?: (ids: string[]) => void
   /** False while the tree loads: one chip's worth of placeholder, not a pill per dataset. */
   ready?: boolean
@@ -106,11 +116,23 @@ export function DatasetChips({
                 <span key={branch.key} className={SUBCATEGORY_BOX}>
                   <Step name={branch.name} />
                   {branch.datasets.map((d) => (
-                    <Pick key={d.key} pick={d} onRemove={onRemove} />
+                    <Pick
+                      key={d.key}
+                      pick={d}
+                      underutilizedIds={underutilizedIds}
+                      onRemove={onRemove}
+                    />
                   ))}
                 </span>
               ) : (
-                branch.datasets.map((d) => <Pick key={d.key} pick={d} onRemove={onRemove} />)
+                branch.datasets.map((d) => (
+                  <Pick
+                    key={d.key}
+                    pick={d}
+                    underutilizedIds={underutilizedIds}
+                    onRemove={onRemove}
+                  />
+                ))
               ),
             )}
           </div>
@@ -162,7 +184,15 @@ function Step({ name }: { name: string }) {
 }
 
 /** One dataset. */
-function Pick({ pick, onRemove }: { pick: Ticked; onRemove: Remover }) {
+function Pick({
+  pick,
+  underutilizedIds,
+  onRemove,
+}: {
+  pick: Ticked
+  underutilizedIds?: ReadonlySet<string> | undefined
+  onRemove: Remover
+}) {
   return (
     <span
       title={pick.name}
@@ -172,6 +202,11 @@ function Pick({ pick, onRemove }: { pick: Ticked; onRemove: Remover }) {
       )}
     >
       <span className="truncate">{pick.name}</span>
+      {underutilizedIds?.has(pick.ids[0] ?? '') && (
+        <Badge tone="muted" className="text-[10px] leading-3">
+          underutilized
+        </Badge>
+      )}
       {onRemove && <Remove pick={pick} onRemove={onRemove} />}
     </span>
   )

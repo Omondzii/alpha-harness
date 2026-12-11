@@ -114,7 +114,7 @@ export function VariablesPanel({
   onMoreFilters: (name: string, variable: FieldsVariable) => void
 }) {
   const [editing, setEditing] = useState<string | null>(null)
-  const { tree, nameOf, ready } = useDatasetTree(scope)
+  const { tree, nameOf, underutilizedIds, ready } = useDatasetTree(scope)
 
   return (
     <Panel
@@ -158,6 +158,7 @@ export function VariablesPanel({
                       scope={scope}
                       tree={tree}
                       nameOf={nameOf}
+                      underutilizedIds={underutilizedIds}
                       ready={ready}
                     />
                   </div>
@@ -208,6 +209,7 @@ function Summary({
   scope,
   tree,
   nameOf,
+  underutilizedIds,
   ready,
 }: {
   def: VariableDef | null
@@ -215,6 +217,7 @@ function Summary({
   scope: Scope | null
   tree: ReturnType<typeof useDatasetTree>['tree']
   nameOf: (id: string) => string
+  underutilizedIds: ReadonlySet<string>
   ready: boolean
 }) {
   if (!def)
@@ -229,7 +232,13 @@ function Summary({
   const narrowed = describeFilter({ ...def.filter, field_types: [] }, scope?.region ?? '')
   return (
     <div className="flex flex-col gap-1.5">
-      <DatasetChips tree={tree} value={def.dataset_ids} nameOf={nameOf} ready={ready} />
+      <DatasetChips
+        tree={tree}
+        value={def.dataset_ids}
+        nameOf={nameOf}
+        underutilizedIds={underutilizedIds}
+        ready={ready}
+      />
       <span className="text-body-compact text-ink-subtle">
         {[
           types.map((t) => TYPE_LABELS[t as FieldType] ?? t).join(' and '),
@@ -474,6 +483,13 @@ function FieldsChoice({
     queryFn: () => catalog.datasets(scope),
   })
   const names = useMemo(() => datasetNames(datasets.data ?? []), [datasets.data])
+  const underutilizedIds = useMemo(
+    () =>
+      new Set(
+        (datasets.data ?? []).filter((row) => row.underutilized).map((row) => row.dataset_id),
+      ),
+    [datasets.data],
+  )
   const byType = new Map(counts.data?.types.map((t) => [t.id, t.n]))
   const matching = datasetIds.length
     ? types.reduce((sum, t) => sum + (byType.get(t) ?? 0), 0)
@@ -550,6 +566,7 @@ function FieldsChoice({
           source={source.data}
           counts={counts.data}
           names={names}
+          underutilizedIds={underutilizedIds}
           value={datasetIds}
           onChange={setDatasetIds}
         />

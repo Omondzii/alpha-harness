@@ -9,7 +9,7 @@ import type { Scope } from '@/api/types'
 import { cn } from '@/lib/cn'
 import { saveText } from '@/lib/download'
 import { fmt } from '@/lib/format'
-import { Button, Input } from '@/ui/kit'
+import { Badge, Button, Input } from '@/ui/kit'
 import { ContextMenu } from '@/ui/overlay'
 import { DatasetChips } from './dataset-chips'
 import { buildTree } from './dataset-tree'
@@ -23,6 +23,7 @@ export function DatasetTree({
   source,
   counts,
   names,
+  underutilizedIds,
   value,
   onChange,
 }: {
@@ -32,6 +33,7 @@ export function DatasetTree({
   source: CatalogFacets
   counts: CatalogFacets | undefined
   names: Map<string, string>
+  underutilizedIds: ReadonlySet<string>
   value: string[]
   onChange: (ids: string[]) => void
 }) {
@@ -198,6 +200,7 @@ export function DatasetTree({
                             depth={2}
                             label={nameOf(id)}
                             title={id}
+                            underutilized={underutilizedIds.has(id)}
                             ids={[id]}
                             chosen={chosen}
                             count={total([id])}
@@ -213,6 +216,7 @@ export function DatasetTree({
                       depth={1}
                       label={nameOf(id)}
                       title={id}
+                      underutilized={underutilizedIds.has(id)}
                       ids={[id]}
                       chosen={chosen}
                       count={total([id])}
@@ -235,6 +239,7 @@ function TreeRow({
   depth,
   label,
   title,
+  underutilized = false,
   ids,
   chosen,
   count,
@@ -247,6 +252,7 @@ function TreeRow({
   depth: 0 | 1 | 2
   label: string
   title?: string
+  underutilized?: boolean
   ids: string[]
   chosen: Set<string>
   count: number | null
@@ -311,6 +317,11 @@ function TreeRow({
           >
             {label}
           </span>
+          {underutilized && (
+            <Badge tone="muted" className="text-[10px] leading-3">
+              underutilized
+            </Badge>
+          )}
         </label>
         {count != null && <span className="num shrink-0 text-ink-subtle">{fmt.int(count)}</span>}
       </div>

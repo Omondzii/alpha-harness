@@ -423,6 +423,13 @@ function FieldFilters({ scope }: { scope: Scope }) {
     queryFn: () => catalog.datasets(scope),
   })
   const names = useMemo(() => datasetNames(datasets.data ?? []), [datasets.data])
+  const underutilizedIds = useMemo(
+    () =>
+      new Set(
+        (datasets.data ?? []).filter((row) => row.underutilized).map((row) => row.dataset_id),
+      ),
+    [datasets.data],
+  )
   const categoryNames = useMemo(
     () => new Map((tree.data?.categories ?? []).map((c) => [c.id, c.name ?? c.id])),
     [tree.data],
@@ -586,6 +593,7 @@ function FieldFilters({ scope }: { scope: Scope }) {
                   source={tree.data}
                   counts={facets.data}
                   names={names}
+                  underutilizedIds={underutilizedIds}
                   value={datasetIds}
                   onChange={setDatasetIds}
                 />

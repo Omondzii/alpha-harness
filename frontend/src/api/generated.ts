@@ -24,6 +24,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alphas/stage2-task/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Simulate Stage2 Bulk
+         * @description Prepare and enqueue a Stage 2 batch as one engine operation.
+         */
+        post: operations["simulate_stage2_bulk_api_alphas_stage2_task_simulate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alphas/stage2-task/{task}": {
         parameters: {
             query?: never;
@@ -3440,6 +3460,8 @@ export interface components {
             subcategory_id: string | null;
             /** Subcategory Name */
             subcategory_name: string | null;
+            /** Underutilized */
+            underutilized: boolean | null;
             /** User Count */
             user_count: number | null;
             /** Value Score */
@@ -5396,6 +5418,29 @@ export interface components {
             /** Universe */
             universe: string | null;
         };
+        /** Stage2BulkAccepted */
+        Stage2BulkAccepted: {
+            /** Outcomes */
+            outcomes: components["schemas"]["Stage2BulkOutcome"][];
+        };
+        /** Stage2BulkOutcome */
+        Stage2BulkOutcome: {
+            /** Alphaid */
+            alphaId: string;
+            /** Alphaidresult */
+            alphaIdResult?: string | null;
+            /** Recordid */
+            recordId: number;
+            /** Status */
+            status: string;
+        };
+        /** Stage2BulkRequest */
+        Stage2BulkRequest: {
+            /** Alphaids */
+            alphaIds: string[];
+            /** Task */
+            task: string;
+        };
         /** Stage2TaskCreated */
         Stage2TaskCreated: {
             /** Task */
@@ -6475,6 +6520,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Stage2TaskCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    simulate_stage2_bulk_api_alphas_stage2_task_simulate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Stage2BulkRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Stage2BulkAccepted"];
                 };
             };
             /** @description Validation Error */

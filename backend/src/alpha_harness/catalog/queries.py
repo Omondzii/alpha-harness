@@ -408,7 +408,7 @@ class CatalogQueries:
             f"""
             SELECT dataset_id, name, description, category_id, category_name,
                    subcategory_id, subcategory_name, coverage, value_score,
-                   user_count, alpha_count, field_count, pyramid_multiplier
+                     user_count, alpha_count, field_count, pyramid_multiplier, underutilized
             FROM data_set WHERE {Tuple4.WHERE}
             ORDER BY value_score DESC NULLS LAST, dataset_id
             """,  # noqa: S608

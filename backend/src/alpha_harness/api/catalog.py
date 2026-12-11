@@ -232,6 +232,7 @@ class DatasetRow(BaseModel):
     alpha_count: int | None
     field_count: int | None
     pyramid_multiplier: float | None
+    underutilized: bool | None
 
 
 # --- syncing --------------------------------------------------------------

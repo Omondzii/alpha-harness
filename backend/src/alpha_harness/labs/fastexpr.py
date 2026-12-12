@@ -449,8 +449,7 @@ def validate(
 ) -> list[str]:
     """Why BRAIN would reject this tree, or nothing."""
     problems: list[str] = []
-    assigned = {node.value for _, node in walk(tree) if node.kind == "assign"}
-    for path, node in walk(tree):
+    for _, node in walk(tree):
         if node.kind == "call":
             info = table.get(node.value)
             if info is None:
@@ -459,13 +458,40 @@ def validate(
             count = len(node.args)
             if count < info.required or (info.maximum is not None and count > info.maximum):
                 problems.append(f"{node.value} does not take {count} inputs.")
-        elif (
-            node.kind == "name"
-            # A keyword value names an option (``driver=gaussian``), not a data field.
-            and not (path and path[-1] >= len(node_at(tree, path[:-1]).args))
-            and node.value not in known_names
-            and node.value not in assigned
-            and node.value.lower() not in ("true", "false", "nan")
-        ):
-            problems.append(f"{node.value} is not a data field here.")
+
+    scope: set[str] = set()
+    assignments: list[str] = []
+    used_names: set[str] = set()
+
+    def visit(node: Node, path: Path = (), keyword: bool = False) -> None:
+        if node.kind == "assign":
+            visit(node.args[0], (*path, 0))
+            assignments.append(node.value)
+            scope.add(node.value)
+            return
+        if node.kind == "seq":
+            for index, child in enumerate(node.args):
+                visit(child, (*path, index))
+            return
+        if node.kind == "name":
+            if keyword:
+                return
+            if node.value in scope:
+                used_names.add(node.value)
+            elif node.value not in known_names and node.value.lower() not in (
+                "true",
+                "false",
+                "nan",
+            ):
+                problems.append(f"{node.value} is not a data field here.")
+            return
+        for index, child in enumerate(node.args):
+            visit(child, (*path, index))
+        for index, (_, child) in enumerate(node.kwargs, start=len(node.args)):
+            visit(child, (*path, index), keyword=True)
+
+    visit(tree)
+    unused = list(dict.fromkeys(name for name in assignments if name not in used_names))
+    for name in unused:
+        problems.append(f"{name} is an unused variable.")
     return problems

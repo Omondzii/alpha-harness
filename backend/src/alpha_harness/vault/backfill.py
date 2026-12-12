@@ -229,13 +229,17 @@ class Backfill:
             await self.tasks.update(task, detail="Listing SUBMITTED Alphas", progress=None)
             ids: list[str] = []
             offset = 0
+            before: datetime | None = None
             while True:
+                filters = [Filter("status", "!=", "UNSUBMITTED")]
+                if before is not None:
+                    filters.append(Filter("dateSubmitted", "<", before))
                 page = await self.endpoints.list_alphas(
                     AlphaQuery(
                         limit=PAGE,
                         offset=offset,
                         order="-dateSubmitted",
-                        filters=[Filter("status", "!=", "UNSUBMITTED")],
+                        filters=filters,
                     )
                 )
                 results = page.get("results") or []
@@ -244,10 +248,21 @@ class Backfill:
                 await self.vault.save_alphas(alphas)
                 # A region-agnostic parent has no PnL of its own: its submitted children do.
                 ids.extend(a.id for a in alphas if a.type != SimulationType.RA_PARENT)
+                ids = list(dict.fromkeys(ids))
                 await self.tasks.update(task, detail=f"Listed {len(ids)} SUBMITTED Alphas")
                 if len(results) < PAGE:
                     break
                 offset += PAGE
+                if offset > MAX_OFFSET:
+                    oldest = alphas[-1].date_submitted
+                    if oldest is None:
+                        log.warning("vault.submitted_sync_missing_date", offset=offset)
+                        break
+                    bound = oldest + timedelta(seconds=1)
+                    if before is not None and bound >= before:
+                        log.warning("vault.submitted_sync_window_stuck", offset=offset)
+                        break
+                    before, offset = bound, 0
 
             # A simulated series never changes, so one already stored is not fetched again.
             missing = await self.vault.lacking_series(ids)

@@ -3,13 +3,65 @@ import '@fontsource-variable/jetbrains-mono'
 import './index.css'
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
-import { StrictMode } from 'react'
+import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Toaster, toast } from 'sonner'
 import { ApiError, errorMessage } from '@/api/http'
 import { useLive } from '@/lib/live'
 import { telemetry } from '@/lib/ws'
 import { router } from '@/router'
+import { llm } from '@/screens/ai/api'
+
+let ollamaStartupCheck: ReturnType<typeof llm.ollamaStatus> | undefined
+
+function OllamaStartupCheck() {
+  useEffect(() => {
+    let active = true
+    toast.loading('Checking local Ollama', {
+      id: 'ollama-startup-check',
+      description: 'Sending a short local test to qwen3.5:4b.',
+    })
+    ollamaStartupCheck ??= llm.ollamaStatus()
+    void ollamaStartupCheck
+      .then((status) => {
+        if (!active) return
+        if (!status.reachable) {
+          toast.error('Ollama is not responding', {
+            id: 'ollama-startup-check',
+            description: status.error || 'Start Ollama, then restart Alpha Harness to check again.',
+          })
+        } else if (!status.modelAvailable) {
+          toast.warning(`${status.model} is not installed in Ollama`, {
+            id: 'ollama-startup-check',
+            description: `Run ollama run ${status.model}, then restart Alpha Harness to check again.`,
+          })
+        } else if (!status.working) {
+          toast.error(`${status.model} did not answer the startup test`, {
+            id: 'ollama-startup-check',
+            description:
+              status.error || 'Check the Ollama server and model, then restart Alpha Harness.',
+          })
+        } else {
+          toast.success('Ollama is ready', {
+            id: 'ollama-startup-check',
+            description: `${status.model} answered the startup test.`,
+          })
+        }
+      })
+      .catch((error: unknown) => {
+        if (active)
+          toast.error('Could not check Ollama', {
+            id: 'ollama-startup-check',
+            description: errorMessage(error),
+          })
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  return null
+}
 
 /** Any call BRAIN answers with a verification demand raises the global banner. */
 const noteVerification = (error: unknown) => {
@@ -50,6 +102,7 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
+      <OllamaStartupCheck />
       <Toaster
         theme="dark"
         position="bottom-right"

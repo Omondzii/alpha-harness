@@ -27,6 +27,9 @@ import { useInvalidateKeys, useKeys, useModels, useProviderLabel, useProviders }
 
 /** Where a provider's first model starts; later ones start from the zone chosen for it before. */
 const DEFAULT_TIME_ZONE = 'America/Los_Angeles'
+const DEFAULT_LOCAL_RPM = '60'
+const DEFAULT_LOCAL_RPD = '1000'
+const DEFAULT_LOCAL_PROMPT_TOKENS = 4_096
 
 /** A zone's offset right now, e.g. "UTC-7", so a name can be recognised by its hours. */
 const offset = (timeZone: string) => {
@@ -68,14 +71,20 @@ export function ModelSetupForm({
     enabled: !model,
     staleTime: 5 * 60 * 1000,
   })
-  const [id, setId] = useState(model?.id ?? '')
-  const [rpm, setRpm] = useState(model ? String(model.rpm) : '')
-  const [rpd, setRpd] = useState(model ? String(model.rpd) : '')
+  const [id, setId] = useState(model?.id ?? (provider.id === 'ollama' ? 'qwen3.5:4b' : ''))
+  const [rpm, setRpm] = useState(
+    model ? String(model.rpm) : provider.id === 'ollama' ? DEFAULT_LOCAL_RPM : '',
+  )
+  const [rpd, setRpd] = useState(
+    model ? String(model.rpd) : provider.id === 'ollama' ? DEFAULT_LOCAL_RPD : '',
+  )
   const [maxTokens, setMaxTokens] = useState(model?.maxPromptTokens?.toString() ?? '')
+  const defaultPromptTokens =
+    provider.id === 'ollama' ? DEFAULT_LOCAL_PROMPT_TOKENS : models.data?.defaultPromptTokens
   const [timeZone, setTimeZone] = useState(
     model?.resetTimezone ??
       models.data?.models.find((m) => m.provider === provider.id)?.resetTimezone ??
-      DEFAULT_TIME_ZONE,
+      (provider.id === 'ollama' ? 'UTC' : DEFAULT_TIME_ZONE),
   )
 
   const save = useMutation({
@@ -184,18 +193,21 @@ export function ModelSetupForm({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <p className="min-w-60 flex-1 text-body-compact text-pretty text-ink-muted">
-            Copy this model's limits from your {provider.label} account. Alpha Harness stops each
-            Key at them, so it never walks into the provider's own wall.
+            {provider.id === 'ollama'
+              ? 'Ollama has no hosted quota. These editable request budgets are tracked by Alpha Harness.'
+              : `Copy this model's limits from your ${provider.label} account. Alpha Harness stops each Key at them, so it never walks into the provider's own wall.`}
           </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="shrink-0"
-            render={<a href={provider.limitsUrl} target="_blank" rel="noopener noreferrer" />}
-          >
-            {provider.label} Rate Limits
-            <ExternalLinkIcon />
-          </Button>
+          {provider.id !== 'ollama' && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              render={<a href={provider.limitsUrl} target="_blank" rel="noopener noreferrer" />}
+            >
+              {provider.label} Rate Limits
+              <ExternalLinkIcon />
+            </Button>
+          )}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field
@@ -231,7 +243,11 @@ export function ModelSetupForm({
           <Field
             className="sm:col-span-2"
             label="Day Resets at Midnight In"
-            hint={`When ${provider.label} starts counting a new day for this limit. Its Rate Limits page usually says; if it does not, keep Pacific.`}
+            hint={
+              provider.id === 'ollama'
+                ? 'Ollama has no daily reset; this sets the local budget reset.'
+                : `When ${provider.label} starts counting a new day for this limit. Its Rate Limits page usually says; if it does not, keep Pacific.`
+            }
           >
             <Select
               label="Day resets at midnight in"
@@ -243,7 +259,7 @@ export function ModelSetupForm({
           </Field>
           <Field
             label="Max Prompt Tokens"
-            hint={`Optional. The most one Power Pool prompt may use: lower it for a model with a small context or tokens-per-minute limit. Empty uses ${fmt.int(models.data?.defaultPromptTokens)}.`}
+            hint={`Optional. The most one Power Pool prompt may use: lower it for a model with a small context or tokens-per-minute limit. Empty uses ${fmt.int(defaultPromptTokens)}.`}
             error={tokensInvalid ? 'A whole number, at least 1, or empty.' : null}
           >
             <Input
@@ -252,7 +268,7 @@ export function ModelSetupForm({
               step={1}
               inputMode="numeric"
               className="num"
-              placeholder={fmt.int(models.data?.defaultPromptTokens)}
+              placeholder={fmt.int(defaultPromptTokens)}
               value={maxTokens}
               aria-invalid={tokensInvalid}
               onChange={(e) => setMaxTokens(e.target.value)}

@@ -1,11 +1,11 @@
-"""Which assistants can answer, and how to get a key for each.
+"""Which assistants can answer, and how to connect to each.
 
-Every provider here has a **free tier that needs no card**. That is the whole selection
-rule: the assistant is optional, so a provider that asks for payment details first turns an
-optional convenience into a purchase decision.
+Hosted providers here have a **free tier that needs no card**; Ollama runs locally. That is
+the whole selection rule: the assistant is optional, so a provider that asks for payment
+details first turns an optional convenience into a purchase decision.
 
-All of them speak the OpenAI chat-completions protocol, Google through its compatible
-endpoint, which is why one small client in :mod:`.openai_compat` serves every one.
+Hosted providers speak the OpenAI chat-completions protocol. Ollama uses its native chat
+endpoint so local thinking can be disabled for predictable JSON responses.
 
 **A key only ever answers for its own provider**, so rotation filters on provider before it
 looks at budget.
@@ -67,6 +67,14 @@ PROVIDERS: dict[str, Provider] = {
         onboarding_url="https://aistudio.google.com/apikey",
         limits_url="https://aistudio.google.com/rate-limit",
         key_hint="AIza…",
+    ),
+    "ollama": Provider(
+        id="ollama",
+        label="Ollama",
+        base_url="http://127.0.0.1:11434/v1",
+        onboarding_url="https://ollama.com/download",
+        limits_url="https://docs.ollama.com/api/openai-compatibility",
+        key_hint="ollama",
     ),
     "groq": Provider(
         id="groq",
@@ -166,8 +174,9 @@ DEFAULT_PROVIDER = "google"
 #: itself and a paid account does not, so the app will not hold one of these keys until it
 #: has been told where to stop.
 PAID_NOTE = (
-    "These bill your own account. Nothing here is needed — every provider above is free — "
-    "but a key you already pay for is not held to a free tier's daily limit. You set a "
+    "These bill your own account. Nothing here is needed — "
+    "the providers above run without a card — but a key you already pay for is not held to a "
+    "free tier's daily limit. You set a "
     "daily request cap when you add one, and Alpha Harness stops at it."
 )
 

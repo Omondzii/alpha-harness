@@ -1,7 +1,7 @@
-"""One client for every provider: each of them, Google included, speaks chat-completions.
+"""Chat clients for hosted OpenAI-compatible providers and local Ollama.
 
-Built on the OpenAI SDK, which also streams. Google's endpoint is its OpenAI-compatible
-one, which holds the answer to a JSON schema and takes a reasoning effort.
+Hosted providers use the OpenAI SDK. Ollama uses its native chat route so thinking can be
+disabled for local models and short JSON responses.
 """
 
 import asyncio
@@ -24,6 +24,7 @@ OVERLOADED_WAITS = (2.0, 5.0)
 #: How much of a provider's error is kept. All of it that matters: whether a Google 429 is
 #: the per-minute or the per-day limit is said only in its ``details``, near the end.
 DETAIL_CHARS = 2_000
+OLLAMA_OUTPUT_TOKENS = 4_096
 
 
 class ProviderError(RuntimeError):
@@ -35,11 +36,19 @@ class ProviderError(RuntimeError):
 
 
 class OpenAICompatible:
-    """A chat-completions client for one key, on a connection pool it shares."""
+    """A shared-pool chat client with an optional native Ollama route."""
 
-    def __init__(self, base_url: str, api_key: str, http: httpx2.AsyncClient) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        http: httpx2.AsyncClient,
+        native_chat_url: str | None = None,
+    ) -> None:
         # No SDK retries: a 429 means this key is spent for now, which rotation answers by
         # moving to the next key, and sending it again only burns the day's requests.
+        self._http = http
+        self._native_chat_url = native_chat_url
         self._sdk = AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=http, max_retries=0)
 
     async def generate(
@@ -51,6 +60,7 @@ class OpenAICompatible:
         temperature: float | None,
         schema: dict[str, Any] | None,
         reasoning_effort: ReasoningEffort = None,
+        context_tokens: int | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """One completion as JSON: its text, and the ``usage`` the provider reported.
 
@@ -58,6 +68,10 @@ class OpenAICompatible:
         every provider honours either, which is why the callers also ask for JSON in the
         prompt itself and parse defensively. A 503 is sent again after a short wait.
         """
+        if self._native_chat_url is not None:
+            return await self._ollama_complete(
+                self._native_chat_url, model, system, user, temperature, context_tokens
+            )
         for wait in OVERLOADED_WAITS:
             try:
                 return await self._complete(
@@ -69,6 +83,46 @@ class OpenAICompatible:
             log.info("llm.overloaded", model=model, wait=wait)
             await asyncio.sleep(wait)
         return await self._complete(model, system, user, temperature, schema, reasoning_effort)
+
+    async def _ollama_complete(
+        self,
+        url: str,
+        model: str,
+        system: str,
+        user: str,
+        temperature: float | None,
+        context_tokens: int | None,
+    ) -> tuple[str, dict[str, Any]]:
+        options: dict[str, int | float] = {
+            "num_ctx": context_tokens or 8_192,
+            "num_predict": OLLAMA_OUTPUT_TOKENS,
+        }
+        if temperature is not None:
+            options["temperature"] = temperature
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "format": "json",
+            "stream": False,
+            "think": False,
+            "options": options,
+        }
+        response = await self._http.post(url, json=body)
+        if response.is_error:
+            raise ProviderError(response.status_code, _detail(response))
+        result = response.json()
+        message = result.get("message") if isinstance(result, dict) else None
+        text = message.get("content") if isinstance(message, dict) else None
+        prompt_tokens = int(result.get("prompt_eval_count") or 0)
+        output_tokens = int(result.get("eval_count") or 0)
+        return str(text or ""), {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": prompt_tokens + output_tokens,
+        }
 
     async def _complete(
         self,

@@ -147,6 +147,20 @@ class OfferedModels(Out):
     error: str | None
 
 
+class OllamaStatus(Out):
+    reachable: bool
+    model: str
+    model_available: bool
+    working: bool
+    error: str | None
+
+
+@router.get("/ollama/status")
+async def ollama_status(state: State) -> OllamaStatus:
+    """Check that the local Ollama model answers a short generation request."""
+    return OllamaStatus.model_validate(await state.llm.ollama_status())
+
+
 @router.get("/providers/{provider}/models")
 async def offered_models(provider: str, state: State) -> OfferedModels:
     """What a provider's Key can reach, asked live. Costs no generation request."""
@@ -183,10 +197,10 @@ async def list_keys(state: State) -> LLMKeyStatus:
 
 @router.get("/providers")
 async def providers() -> LLMProviders:
-    """Every assistant that can answer, and how to get a free key for it.
+    """Every assistant that can answer, and how to connect to it.
 
-    All of them are free and need no card — the assistant is optional here, so asking for
-    payment details would turn a convenience into a purchase decision.
+    Hosted choices have a free tier and Ollama runs locally — the assistant is optional here,
+    so asking for payment details would turn a convenience into a purchase decision.
     """
     return catalogue()
 

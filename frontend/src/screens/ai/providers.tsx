@@ -1,8 +1,8 @@
-/** Providers as cards: pick one, add its API key in a popup, then set up a model for it. */
+/** Providers as cards: connect an account, then set up a model for it. */
 
 import { useMutation } from '@tanstack/react-query'
 import { ExternalLinkIcon, PlusIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { fmt } from '@/lib/format'
 import { type LLMKey, type LLMProvider, llm } from '@/screens/ai/api'
@@ -61,7 +61,13 @@ export function Providers() {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-body-compact">
-          {keys.isPending ? null : keyCount > 0 ? (
+          {keys.isPending ? null : p.id === 'ollama' ? (
+            keyCount > 0 ? (
+              <Badge>Connected</Badge>
+            ) : (
+              <span className="text-ink-subtle">Not connected</span>
+            )
+          ) : keyCount > 0 ? (
             <Badge>
               <span className="num">{fmt.int(keyCount)}</span> {keyCount === 1 ? 'Key' : 'Keys'}
             </Badge>
@@ -123,6 +129,10 @@ function AddKeyDialog({
   const [saves, setSaves] = useState(0)
   const setUp = (models.data?.models ?? []).filter((m) => m.provider === provider?.id)
 
+  useEffect(() => {
+    if (provider?.id === 'ollama') setKey('ollama')
+  }, [provider])
+
   const paid = provider?.paid ?? false
   const capped = Number.parseInt(cap, 10)
   // A paid key is refused by the backend without one, so the button should not offer to try.
@@ -140,7 +150,9 @@ function AddKeyDialog({
       setAdded(result)
       setKey('')
       setLabel('')
-      toast.success(`Added ${p.label} Key ${result.hint}`)
+      toast.success(
+        p.id === 'ollama' ? 'Connected to Ollama' : `Added ${p.label} Key ${result.hint}`,
+      )
       invalidate()
     },
   })
@@ -163,13 +175,21 @@ function AddKeyDialog({
       open={provider !== null}
       onOpenChange={(open) => !open && close()}
       className="max-w-2xl"
-      title={provider ? `Add a ${provider.label} Key` : 'Add a Key'}
+      title={
+        provider
+          ? provider.id === 'ollama'
+            ? 'Connect to Ollama'
+            : `Add a ${provider.label} Key`
+          : 'Add a Key'
+      }
       footer={
         added ? (
           <>
-            <Button variant="ghost" onClick={reset}>
-              Add another Key
-            </Button>
+            {provider?.id !== 'ollama' && (
+              <Button variant="ghost" onClick={reset}>
+                Add another Key
+              </Button>
+            )}
             <Button variant={setUp.length > 0 ? 'primary' : 'ghost'} onClick={close}>
               {setUp.length > 0 ? 'Done' : 'Set up later'}
             </Button>
@@ -186,7 +206,7 @@ function AddKeyDialog({
               loading={add.isPending}
               disabled={!key.trim() || !capReady}
             >
-              Add Key
+              {provider?.id === 'ollama' ? 'Connect' : 'Add Key'}
             </Button>
           </>
         )
@@ -195,17 +215,26 @@ function AddKeyDialog({
       {provider &&
         (added ? (
           <div className="flex flex-col gap-4">
-            <Notice title="Key added">
-              {provider.label} Key <span className="num text-ink">{added.hint}</span>
-              {added.label && <> labelled “{added.label}”</>} is in the pool.{' '}
-              {setUp.length > 0 ? (
+            <Notice title={provider.id === 'ollama' ? 'Ollama connected' : 'Key added'}>
+              {provider.id === 'ollama' ? (
                 <>
-                  Set up for {provider.label}:{' '}
-                  <span className="num text-ink">{setUp.map((m) => m.id).join(', ')}</span>. This
-                  Key gets the same limits. Add another model below, or you are done.
+                  The local connection is ready. Set up a model below to use Ollama in Alpha
+                  Harness.
                 </>
               ) : (
-                'Next, set up a model for it: the assistant cannot use the Key without one.'
+                <>
+                  {provider.label} Key <span className="num text-ink">{added.hint}</span>
+                  {added.label && <> labelled “{added.label}”</>} is in the pool.{' '}
+                  {setUp.length > 0 ? (
+                    <>
+                      Set up for {provider.label}:{' '}
+                      <span className="num text-ink">{setUp.map((m) => m.id).join(', ')}</span>.
+                      This Key gets the same limits. Add another model below, or you are done.
+                    </>
+                  ) : (
+                    'Next, set up a model for it: the assistant cannot use the Key without one.'
+                  )}
+                </>
               )}
             </Notice>
             <h3 className="text-title text-ink">Set up a model</h3>
@@ -225,15 +254,24 @@ function AddKeyDialog({
             }}
           >
             {provider.paid && <Notice tone="warn">{provider.tierNote}</Notice>}
-            <Button
-              variant="secondary"
-              className="w-fit"
-              render={<a href={provider.onboardingUrl} target="_blank" rel="noopener noreferrer" />}
-            >
-              {provider.paid ? `Get a ${provider.label} Key` : `Get a free ${provider.label} Key`}
-              <ExternalLinkIcon />
-            </Button>
-            <Field label="API Key">
+            {provider.id === 'ollama' ? (
+              <Notice title="Local connection">
+                Ollama does not require an API key. The prefilled token is only required by the
+                OpenAI-compatible model-list request; Ollama ignores it.
+              </Notice>
+            ) : (
+              <Button
+                variant="secondary"
+                className="w-fit"
+                render={
+                  <a href={provider.onboardingUrl} target="_blank" rel="noopener noreferrer" />
+                }
+              >
+                {provider.paid ? `Get a ${provider.label} Key` : `Get a free ${provider.label} Key`}
+                <ExternalLinkIcon />
+              </Button>
+            )}
+            <Field label={provider.id === 'ollama' ? 'Local token' : 'API Key'}>
               <Input
                 type="password"
                 autoComplete="off"
@@ -241,6 +279,7 @@ function AddKeyDialog({
                 className="num"
                 placeholder={provider.keyHint}
                 value={key}
+                readOnly={provider.id === 'ollama'}
                 onChange={(e) => setKey(e.target.value)}
               />
             </Field>

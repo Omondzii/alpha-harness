@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 from ..db.models import ChatMessage, ChatThread, utcnow
 from .prompts import ASSISTANT
+from .registry import BASE_MODEL_REF
 from .text import clip, loads_or
 
 if TYPE_CHECKING:
@@ -33,6 +34,8 @@ log = structlog.get_logger(__name__)
 #: How much of a conversation is replayed to the model. Long enough to hold a thread,
 #: short enough that prompt tokens do not eat the per-minute budget.
 HISTORY_TURNS = 12
+OLLAMA_CHAT_FIELD_LIMIT = 120
+HOSTED_CHAT_FIELD_LIMIT = 400
 
 type Reasoning = Literal["quick", "normal", "careful", "deep"]
 
@@ -175,7 +178,17 @@ class ChatService:
                 raise ValueError(f"No conversation {thread_id}.")
             _, history = found
 
-        fields, available, catalog_note = await self._field_menu(scope, dataset_ids)
+        selected_model = (
+            self.llm.registry.get(model) if model else self.llm.registry.get(BASE_MODEL_REF)
+        )
+        field_limit = (
+            OLLAMA_CHAT_FIELD_LIMIT
+            if selected_model is not None and selected_model.provider == "ollama"
+            else HOSTED_CHAT_FIELD_LIMIT
+        )
+        fields, available, catalog_note = await self._field_menu(
+            scope, dataset_ids, limit=field_limit
+        )
         if not fields:
             raise ValueError(
                 f"No data has been downloaded for {scope.label} yet, so there is nothing "
@@ -241,7 +254,7 @@ class ChatService:
     # -- helpers ---------------------------------------------------------
 
     async def _field_menu(
-        self, scope: Tuple4, dataset_ids: list[str] | None
+        self, scope: Tuple4, dataset_ids: list[str] | None, *, limit: int = HOSTED_CHAT_FIELD_LIMIT
     ) -> tuple[str, set[str], str | None]:
         """The fields the assistant may choose from: the text, their ids, and a note.
 
@@ -259,7 +272,7 @@ class ChatService:
                 coverage_min=None if dataset_ids else 0.5,
                 sort_by="coverage",
                 sort_desc=True,
-                limit=400,
+                limit=limit,
             ),
         )
         rows = page["results"]

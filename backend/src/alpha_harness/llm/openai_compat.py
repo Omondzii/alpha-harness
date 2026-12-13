@@ -24,6 +24,7 @@ OVERLOADED_WAITS = (2.0, 5.0)
 #: How much of a provider's error is kept. All of it that matters: whether a Google 429 is
 #: the per-minute or the per-day limit is said only in its ``details``, near the end.
 DETAIL_CHARS = 2_000
+OLLAMA_CONTEXT_TOKENS = 16_384
 OLLAMA_OUTPUT_TOKENS = 4_096
 
 
@@ -70,7 +71,7 @@ class OpenAICompatible:
         """
         if self._native_chat_url is not None:
             return await self._ollama_complete(
-                self._native_chat_url, model, system, user, temperature, context_tokens
+                self._native_chat_url, model, system, user, temperature, schema, context_tokens
             )
         for wait in OVERLOADED_WAITS:
             try:
@@ -91,10 +92,11 @@ class OpenAICompatible:
         system: str,
         user: str,
         temperature: float | None,
+        schema: dict[str, Any] | None,
         context_tokens: int | None,
     ) -> tuple[str, dict[str, Any]]:
         options: dict[str, int | float] = {
-            "num_ctx": context_tokens or 8_192,
+            "num_ctx": context_tokens or OLLAMA_CONTEXT_TOKENS,
             "num_predict": OLLAMA_OUTPUT_TOKENS,
         }
         if temperature is not None:
@@ -105,7 +107,7 @@ class OpenAICompatible:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "format": "json",
+            "format": schema or "json",
             "stream": False,
             "think": False,
             "options": options,

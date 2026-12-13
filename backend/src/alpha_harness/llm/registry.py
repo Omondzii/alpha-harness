@@ -32,7 +32,7 @@ log = structlog.get_logger(__name__)
 
 #: Tokens one Power Pool prompt may spend on fields when its model names no ceiling.
 DEFAULT_PROMPT_TOKENS = 40_000
-DEFAULT_OLLAMA_PROMPT_TOKENS = 4_096
+DEFAULT_OLLAMA_PROMPT_TOKENS = 10_000
 BASE_MODEL_REF = "ollama:qwen3.5:4b"
 
 

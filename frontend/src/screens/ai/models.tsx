@@ -29,7 +29,7 @@ import { useInvalidateKeys, useKeys, useModels, useProviderLabel, useProviders }
 const DEFAULT_TIME_ZONE = 'America/Los_Angeles'
 const DEFAULT_LOCAL_RPM = '60'
 const DEFAULT_LOCAL_RPD = '1000'
-const DEFAULT_LOCAL_PROMPT_TOKENS = 4_096
+const DEFAULT_LOCAL_PROMPT_TOKENS = 10_000
 
 /** A zone's offset right now, e.g. "UTC-7", so a name can be recognised by its hours. */
 const offset = (timeZone: string) => {

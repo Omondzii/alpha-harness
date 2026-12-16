@@ -373,7 +373,9 @@ def uniform(rng: random.Random, a: Node, b: Node, genes: list[tuple[Path, str]])
     return child
 
 
-def _mutated(rng: random.Random, node: Node, kind: str, market: Market) -> str:
+def _mutated(
+    rng: random.Random, node: Node, kind: str, market: Market, *, cross_dataset: bool = False
+) -> str:
     if kind == "window":
         current = int(node.value)
         if current not in WINDOWS:
@@ -382,7 +384,8 @@ def _mutated(rng: random.Random, node: Node, kind: str, market: Market) -> str:
         return str(rng.choice([WINDOWS[i] for i in (at - 1, at + 1) if 0 <= i < len(WINDOWS)]))
     if kind == "field":
         dataset = market.dataset_of[node.value]
-        return rng.choice([f for f in market.by_dataset[dataset] if f != node.value])
+        peers = market.dataset_of if cross_dataset else market.by_dataset[dataset]
+        return rng.choice([field for field in peers if field != node.value])
     if kind == "group":
         return rng.choice([g for g in search.GROUPS if g != node.value])
     if node.kind == "binary":
@@ -398,6 +401,7 @@ def mutate(
     rate: float,
     *,
     force: bool = False,
+    cross_dataset: bool = False,
 ) -> tuple[Node, dict[str, Any]]:
     """Change each gene with probability ``rate``; with ``force``, at least one."""
     moves: list[tuple[Path, str]] = market.genes(tree)
@@ -416,17 +420,30 @@ def mutate(
             settings[kind] = rng.choice([d for d in search.DECAYS if d != settings["decay"]])
         else:
             node = node_at(tree, path)
-            tree = replace_at(tree, path, replace(node, value=_mutated(rng, node, kind, market)))
+            tree = replace_at(
+                tree,
+                path,
+                replace(node, value=_mutated(rng, node, kind, market, cross_dataset=cross_dataset)),
+            )
     return tree, settings
 
 
 def child(
-    rng: random.Random, a: Parent, b: Parent, market: Market, rate: float
+    rng: random.Random,
+    a: Parent,
+    b: Parent,
+    market: Market,
+    rate: float,
+    *,
+    operator_limit: int | None = None,
+    cross_dataset: bool = False,
 ) -> tuple[Node, dict[str, Any]] | None:
     """A valid child of ``a`` and ``b`` that is neither of them, or ``None`` after ten tries."""
     genes = market.genes(a.tree)
     same = skeleton(a.tree, genes) == skeleton(b.tree, market.genes(b.tree))
     limit = max(operator_count(a.tree), operator_count(b.tree))
+    if operator_limit is not None:
+        limit = min(limit, operator_limit)
     parents = {a.key, b.key}
 
     def clone(tree: Node, settings: dict[str, Any]) -> bool:
@@ -446,9 +463,13 @@ def child(
             "decay": rng.choice((a.decay, b.decay)),
             "truncation": left.truncation,
         }
-        tree, settings = mutate(rng, tree, settings, market, rate)
+        tree, settings = mutate(
+            rng, tree, settings, market, rate, cross_dataset=cross_dataset
+        )
         if clone(tree, settings):
-            tree, settings = mutate(rng, tree, settings, market, 0.0, force=True)
+            tree, settings = mutate(
+                rng, tree, settings, market, 0.0, force=True, cross_dataset=cross_dataset
+            )
         if clone(tree, settings) or validate(tree, market.table, market.names):
             continue
         return tree, settings
@@ -643,7 +664,15 @@ async def breed(
         if len(out) >= want:
             break
         a, b = rng.choice(parents), rng.choice(parents)
-        made = child(rng, a, b, market, rate)
+        made = child(
+            rng,
+            a,
+            b,
+            market,
+            rate,
+            operator_limit=run.operator_limit,
+            cross_dataset=run.cross_dataset,
+        )
         if made is None:
             continue
         request = request_for(*made, run)

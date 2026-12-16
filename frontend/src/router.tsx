@@ -125,6 +125,18 @@ const osmosisAllocator = createRoute({
   ),
 })
 
+const alphaOptimizer = createRoute({
+  getParentRoute: () => tools,
+  path: 'alpha-optimizer',
+  validateSearch: (search: Record<string, unknown>) => ({
+    alpha: typeof search['alpha'] === 'string' ? search['alpha'] : undefined,
+  }),
+  component: lazyRouteComponent(
+    () => import('@/screens/tools/alpha-optimizer'),
+    'AlphaOptimizerScreen',
+  ),
+})
+
 const correlationBreaker = createRoute({
   getParentRoute: () => tools,
   path: 'correlation-breaker',
@@ -292,6 +304,7 @@ const routeTree = root.addChildren([
     settingsSampler,
     submissionPlanner,
     osmosisAllocator,
+    alphaOptimizer,
     correlationBreaker,
     decaySweep,
     truncationSweep,

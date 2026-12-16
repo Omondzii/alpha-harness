@@ -91,6 +91,9 @@ class EvolutionParams(TaskParams):
     mutation_rate: float | None = None
     test_period: str | None = None
     neutralizations: list[str] = Field(default_factory=list)
+    optimizer: bool = False
+    operator_limit: int | None = None
+    cross_dataset: bool = False
 
 
 class PowerPoolParams(TaskParams):

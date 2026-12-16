@@ -1408,7 +1408,7 @@ export interface paths {
         };
         /**
          * Ollama Status
-         * @description Check that the local Ollama server lists the model selected for this harness.
+         * @description Check that the local Ollama model answers a short generation request.
          */
         get: operations["ollama_status_api_llm_ollama_status_get"];
         put?: never;
@@ -3666,6 +3666,11 @@ export interface components {
             mutation_rate: number;
             /** Neutralizations */
             neutralizations?: string[];
+            /**
+             * Optimizer
+             * @default false
+             */
+            optimizer: boolean;
             /** Population */
             population?: (50 | 100 | 200) | null;
             /** Region */

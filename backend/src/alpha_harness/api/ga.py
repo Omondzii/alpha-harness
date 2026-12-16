@@ -58,6 +58,8 @@ class EvolutionRequest(BaseModel):
     #: ``None`` sizes the population from the simulations.
     population: Literal[50, 100, 200] | None = None
     mutation_rate: float = Field(default=ga.MUTATION_RATE, ge=0.01, le=0.2)
+    #: The focused Tools workflow starts from one Alpha and explores data fields across datasets.
+    optimizer: bool = False
     #: Needed to add a task; a preview uses it to size the population.
     simulations: int = Field(default=0, ge=0, le=search.MAX_SIMULATIONS)
 
@@ -183,6 +185,8 @@ async def _plan(body: EvolutionRequest, state: Any) -> dict[str, Any]:
     if not body.neutralizations:
         problems.append(NO_NEUTRALIZATION)
     ids = list(dict.fromkeys(body.alpha_ids))
+    if body.optimizer and len(ids) != 1:
+        problems.append("Alpha Optimizer requires exactly one seed Alpha.")
     # A region-agnostic parent stands as its family: the region it would be scored on.
     rows = await state.alphas.with_families(await state.alphas.by_ids(ids))
     seeds: list[dict[str, Any]] = []
@@ -195,17 +199,39 @@ async def _plan(body: EvolutionRequest, state: Any) -> dict[str, Any]:
         else:
             seeds.append(row)
     seeds.sort(key=ga.seed_score, reverse=True)
-    if ids and len(seeds) < 2:
+    minimum_seeds = 1 if body.optimizer else 2
+    if ids and len(seeds) < minimum_seeds:
         problems.append("Choose at least 2 seeds this market can breed from.")
+    if body.optimizer and seeds:
+        try:
+            operator_count = ga.operator_count(ga.parse(str(seeds[0].get("expression") or "")))
+        except ga.ParseError:
+            operator_count = 9
+        if operator_count > 8:
+            problems.append("Alpha Optimizer only accepts a seed with 8 or fewer operators.")
 
     sample: list[SampleAlpha] = []
-    if market is not None and len(seeds) >= 2 and not problems:
-        run = EvolutionParams(region=body.region, delay=body.delay, universe=body.universe)
+    if market is not None and len(seeds) >= minimum_seeds and not problems:
+        run = EvolutionParams(
+            region=body.region,
+            delay=body.delay,
+            universe=body.universe,
+            operator_limit=8 if body.optimizer else None,
+            cross_dataset=body.optimizer,
+        )
         parents = [p for r in seeds if (p := ga.Parent.of(str(r["alpha_id"]), r["expression"], r))]
         bred = market
 
         def draw(rng: random.Random) -> SimulationRequest | None:
-            made = ga.child(rng, rng.choice(parents), rng.choice(parents), bred, body.mutation_rate)
+            made = ga.child(
+                rng,
+                rng.choice(parents),
+                rng.choice(parents),
+                bred,
+                body.mutation_rate,
+                operator_limit=run.operator_limit,
+                cross_dataset=run.cross_dataset,
+            )
             return ga.request_for(*made, run) if made else None
 
         sample = preview_samples(draw, tries=50)
@@ -321,7 +347,7 @@ async def add_task(body: EvolutionRequest, state: State) -> AddedTask:
     if plan["problems"]:
         raise refuse(422, "evolution_blocked", plan["problems"][0])
     seeds = plan["seeds"]
-    if len(seeds) < 2:
+    if len(seeds) < (1 if body.optimizer else 2):
         raise refuse(422, "no_seeds", "Choose at least 2 seeds.")
 
     now = utcnow()
@@ -384,6 +410,9 @@ async def add_task(body: EvolutionRequest, state: State) -> AddedTask:
             mutation_rate=body.mutation_rate,
             test_period=TEST_PERIOD,
             neutralizations=plan["neutralizations"],
+            optimizer=body.optimizer,
+            operator_limit=8 if body.optimizer else None,
+            cross_dataset=body.optimizer,
         ),
         simulations=body.simulations,
         batch_size=body.cores * 10,

@@ -35,8 +35,8 @@ function numberSetting(settings: Record<string, unknown>, key: string) {
   return Number.isInteger(value) ? value : null
 }
 
-export function AlphaOptimizerScreen() {
-  const search = useSearch({ from: '/tools/alpha-optimizer' })
+export function OptimizerLabScreen() {
+  const search = useSearch({ from: '/labs/optimizer' })
   const navigate = useNavigate()
   const alphaId = search.alpha ?? ''
   const [draft, setDraft] = useState(alphaId)
@@ -51,13 +51,13 @@ export function AlphaOptimizerScreen() {
   }, [alphaId])
 
   const source = useQuery({
-    queryKey: ['alpha-optimizer', 'source', alphaId],
+    queryKey: ['optimizer-lab', 'source', alphaId],
     queryFn: () => alphaApi.preview(alphaId),
     enabled: alphaId.length > 0,
     retry: false,
   })
   const production = useQuery({
-    queryKey: ['alpha-optimizer', 'production-correlation', alphaId],
+    queryKey: ['optimizer-lab', 'production-correlation', alphaId],
     queryFn: () => alphaApi.correlation(alphaId, 'prod', 'refresh'),
     enabled: alphaId.length > 0,
     retry: false,
@@ -83,7 +83,7 @@ export function AlphaOptimizerScreen() {
     optimizer: true,
   }
   const preview = useQuery({
-    queryKey: ['alpha-optimizer', 'preview', body],
+    queryKey: ['optimizer-lab', 'preview', body],
     queryFn: () => evolutionLab.preview(body),
     enabled: Boolean(source.data && sourceSettingsValid),
     retry: false,
@@ -109,7 +109,7 @@ export function AlphaOptimizerScreen() {
   const analyse = (event: React.FormEvent) => {
     event.preventDefault()
     void navigate({
-      to: '/tools/alpha-optimizer',
+      to: '/labs/optimizer',
       search: { alpha: draft.trim() || undefined },
       replace: true,
     })
@@ -118,12 +118,39 @@ export function AlphaOptimizerScreen() {
   return (
     <Page>
       <PageHeader
-        title="Alpha Optimizer"
-        description="Breed one Alpha through scored feedback generations, varying lookbacks, operators and fields across datasets."
+        title="Optimizer Lab"
+        description="Improve one promising Alpha, keep the final two years out of the search, then review BRAIN's checks before planning submissions."
         actions={<AddTaskButtons add={add} disabled={!ready} />}
       />
 
-      <Panel title="Seed Alpha" description="Each iteration starts from one Alpha ID.">
+      <Panel
+        title="Fast path to a submission candidate"
+        description="The optimizer finds candidates; BRAIN's checks and the Submission Planner decide what is ready and worth submitting."
+      >
+        <ol className="grid gap-3 text-body-compact text-ink-muted sm:grid-cols-2 lg:grid-cols-4">
+          <li>
+            <span className="font-semibold text-ink">1. Choose a seed.</span> Start with an Alpha
+            whose idea is worth keeping. Its market and settings are reused.
+          </li>
+          <li>
+            <span className="font-semibold text-ink">2. Search with a budget.</span> The default
+            budget is bounded; training Fitness guides the search, not a submission verdict.
+          </li>
+          <li>
+            <span className="font-semibold text-ink">3. Review every gate.</span> Task results show
+            BRAIN refusals, pending checks, held-out metrics and production correlation.
+          </li>
+          <li>
+            <span className="font-semibold text-ink">4. Plan, then confirm.</span> Send the task to
+            Submission Planner and submit only after reviewing the shortlist.
+          </li>
+        </ol>
+      </Panel>
+
+      <Panel
+        title="Seed Alpha"
+        description="Start with one Alpha ID. You can continue from a candidate in its task results."
+      >
         <form onSubmit={analyse} className="flex flex-wrap items-end gap-3">
           <Field label="Alpha ID" className="min-w-48 flex-1">
             <Input
@@ -136,6 +163,14 @@ export function AlphaOptimizerScreen() {
           <Button type="submit" variant="primary" disabled={!draft.trim()}>
             Analyse
           </Button>
+          <Link
+            to="/pool/$tab"
+            params={{ tab: 'stored' }}
+            search={{ pyramids: undefined }}
+            className="h-9 rounded-sm border border-hairline px-3 py-2 text-body-compact text-link underline-offset-2 hover:underline"
+          >
+            Browse Alphas
+          </Link>
         </form>
         {source.isError && <ErrorNotice error={source.error} title="Could not read this Alpha" />}
         {alphaId && (source.isPending || production.isPending) && (
@@ -263,7 +298,7 @@ export function AlphaOptimizerScreen() {
       {source.data && (
         <Panel
           title="Feedback Search"
-          description="Each generation is scored on train-period fitness; the top diverse candidates breed the next generation."
+          description="Each generation is scored on train-period Fitness; the top diverse candidates breed the next generation. The held-out years do not guide the search."
           actions={<DnaIcon className="size-5 text-ink-subtle" aria-hidden />}
         >
           <div className="grid gap-4 sm:grid-cols-3">
@@ -321,10 +356,12 @@ export function AlphaOptimizerScreen() {
       )}
 
       {source.data && (
-        <Panel title="Continue the loop">
+        <Panel title="After the search">
           <p className="text-body text-ink-muted">
-            Run the task in Tasks, inspect its strongest results, then enter the chosen child ID
-            here. The next iteration performs a new production-correlation check before searching.
+            Run the task in Tasks. Its results separate passing, pending and refused candidates,
+            show why checks failed, and include held-out performance. Open a candidate from the
+            results to continue the search here; each new seed gets a fresh production-correlation
+            check.
           </p>
           <div className="mt-3 flex flex-wrap gap-3 text-body-compact">
             <Link className="text-link underline underline-offset-2" to="/labs/template">

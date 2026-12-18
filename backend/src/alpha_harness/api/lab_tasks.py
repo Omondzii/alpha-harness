@@ -35,6 +35,7 @@ from ..labs.objectives import FAILURE, OBJECTIVES, StudyNotFoundError
 from ..labs.params import (
     CORRELATION_BREAKER,
     DECAY_SWEEP,
+    GA_SAMPLER,
     SETTINGS_SAMPLER,
     TASK_SAMPLERS,
     TEMPLATE_SAMPLER,
@@ -117,7 +118,7 @@ class LabTask(Out):
     #: Settings Sampler and the Correlation Breaker vary settings around a fixed expression.
     #: Null for a lab that searches expressions, where there is no single answer.
     expression: str | None = None
-    #: Evolution Lab only: its market's universe, seeds, population and mutation rate.
+    #: Evolution and Optimizer Labs: their market, seeds, population and mutation rate.
     universe: str | None
     universes: list[str] = Field(default_factory=list)
     neutralizations: list[str] = Field(default_factory=list)
@@ -413,7 +414,11 @@ def _task(row: Study, progress: dict[str, Any]) -> LabTask:
             "id": row.id,
             "name": row.label,
             "lab": row.sampler,
-            "labName": TASK_SAMPLERS.get(row.sampler, row.sampler),
+            "labName": (
+                "Optimizer Lab"
+                if row.sampler == GA_SAMPLER and params.get("optimizer")
+                else TASK_SAMPLERS.get(row.sampler, row.sampler)
+            ),
             "templateName": row.template_name if template else None,
             "template": row.template_source if template else None,
             "status": row.status,

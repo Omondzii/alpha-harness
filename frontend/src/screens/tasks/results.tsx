@@ -1,9 +1,9 @@
 /**
  * One task's whole result set, with the statistics the task card has no room for.
  *
- * Built for a Settings Sampler sweep, which runs the same expression across many markets: the
- * question there is not "which Alpha is best" but "where does this idea work", and that is a
- * comparison across regions rather than a leaderboard.
+ * The Settings Sampler runs the same expression across many markets: the question there is
+ * "where does this idea work", not "which Alpha is best". Optimizer tasks also surface a
+ * submission-readiness summary before showing their full result table.
  */
 
 import { useQuery } from '@tanstack/react-query'
@@ -267,6 +267,10 @@ export function TaskResultsScreen() {
 
   const green = rows.filter((r) => r.submittable || r.pending).length
   const pending = rows.filter((r) => r.pending).length
+  const optimizerTask = task?.labName === 'Optimizer Lab'
+  const readyCandidates = rows.filter((r) => r.submittable && !r.pending).length
+  const refusedCandidates = rows.filter((r) => !r.submittable && !r.pending).length
+  const measuredProductionCorrelation = rows.filter((r) => r.prodCorrelation != null).length
 
   return (
     <Page>
@@ -325,6 +329,54 @@ export function TaskResultsScreen() {
         />
         <Metric boxed label="Regions" value={fmt.int(byRegion.length)} />
       </div>
+
+      {optimizerTask && !top.isPending && (
+        <Panel
+          title="Optimizer readiness checklist"
+          description="Training Fitness found candidates; submission readiness comes from BRAIN's checks. Nothing is submitted automatically."
+          actions={
+            <Button
+              variant="primary"
+              disabled={readyCandidates === 0}
+              onClick={() =>
+                void navigate({ to: '/tools/submission-planner', search: { task: id } })
+              }
+            >
+              Plan submissions
+            </Button>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Metric boxed label="Search results" value={fmt.int(rows.length)} />
+            <Metric
+              boxed
+              tone={readyCandidates > 0 ? 'profit' : 'neutral'}
+              label="Passed BRAIN checks"
+              value={fmt.int(readyCandidates)}
+            />
+            <Metric
+              boxed
+              tone={pending > 0 ? 'warn' : 'neutral'}
+              label="Still pending"
+              value={fmt.int(pending)}
+            />
+            <Metric
+              boxed
+              label="With production correlation"
+              value={`${fmt.int(measuredProductionCorrelation)} / ${fmt.int(rows.length)}`}
+            />
+          </div>
+          <p className="mt-3 text-body-compact text-ink-subtle">
+            {readyCandidates > 0
+              ? `${fmt.int(readyCandidates)} candidate${readyCandidates === 1 ? '' : 's'} passed their reported submission checks. Review the held-out metrics and correlations in the table before planning.`
+              : pending > 0
+                ? 'Wait for pending checks to resolve. If candidates are refused, the table below shows which checks blocked them.'
+                : refusedCandidates > 0
+                  ? 'No candidate currently passes all reported submission checks. Use the failed-check breakdown below to choose a focused next step.'
+                  : 'No candidates have returned yet.'}
+          </p>
+        </Panel>
+      )}
 
       <Panel
         title="Across Regions"

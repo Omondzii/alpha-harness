@@ -30,12 +30,13 @@ export const AI_TABS = [
 ] as const
 
 /** The labs, each with its own route. Listed on the Research Labs screen and in ⌘K rather
- *  than under the sidebar entry: four children under one item is most of the sidebar, and
+ *  than under the sidebar entry: children under one item would take most of the sidebar, and
  *  the screen already introduces them properly. */
 export const LAB_TABS = [
   { tab: 'search', label: 'Search Lab', to: '/labs/search' },
   { tab: 'template', label: 'Template Lab', to: '/labs/template' },
   { tab: 'evolution', label: 'Evolution Lab', to: '/labs/evolution' },
+  { tab: 'optimizer', label: 'Optimizer Lab', to: '/labs/optimizer' },
   { tab: 'power-pool', label: 'LLM Power Pool Lab', to: '/labs/power-pool' },
   { tab: 'super-alpha', label: 'Super Alpha Lab', to: '/labs/super-alpha' },
 ] as const
@@ -46,7 +47,6 @@ export const TOOL_TABS = [
   { tab: 'settings-sampler', label: 'Settings Sampler', to: '/tools/settings-sampler' },
   { tab: 'submission-planner', label: 'Submission Planner', to: '/tools/submission-planner' },
   { tab: 'osmosis-allocator', label: 'Osmosis Allocator', to: '/tools/osmosis-allocator' },
-  { tab: 'alpha-optimizer', label: 'Alpha Optimizer', to: '/tools/alpha-optimizer' },
   { tab: 'correlation-breaker', label: 'Correlation Breaker', to: '/tools/correlation-breaker' },
   { tab: 'decay-sweep', label: 'Decay Sweep', to: '/tools/decay-sweep' },
   { tab: 'truncation-sweep', label: 'Truncation Sweep', to: '/tools/truncation-sweep' },

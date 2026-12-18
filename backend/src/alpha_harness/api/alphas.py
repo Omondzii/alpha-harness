@@ -27,7 +27,7 @@ from ..brain.schemas import (
 from ..brain.settings_schema import validate_settings
 from ..db.models import BrainCache, SimulationRecord, Study, Trial, TrialState, utcnow
 from ..labs.fastexpr import ParseError, data_fields, operator_count, operator_names, parse
-from ..labs.params import TASK_SAMPLERS
+from ..labs.params import GA_SAMPLER, TASK_SAMPLERS
 from ..schemas import WIRE, Out
 from ..tools import portfolio
 from ..vault.yields import (
@@ -431,7 +431,13 @@ async def _lineage(state: State, alpha_id: str) -> AlphaLineage | None:
     return AlphaLineage(
         task=study.task if study is not None else record.task if record is not None else "",
         lab=study.sampler if study is not None else None,
-        lab_name=TASK_SAMPLERS.get(study.sampler) if study is not None else None,
+        lab_name=(
+            "Optimizer Lab"
+            if study is not None
+            and study.sampler == GA_SAMPLER
+            and (study.sampler_params or {}).get("optimizer")
+            else TASK_SAMPLERS.get(study.sampler) if study is not None else None
+        ),
         study_id=study.id if study is not None else None,
         study_name=study.name if study is not None else None,
         template_name=study.template_name if study is not None else None,

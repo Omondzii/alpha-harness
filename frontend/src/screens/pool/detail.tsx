@@ -202,6 +202,13 @@ function Body({ alphaId }: { alphaId: string }) {
           <Button size="sm" variant="secondary" onClick={openInTemplateLab}>
             Open in Template Lab
           </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void navigate({ to: '/labs/optimizer', search: { alpha: d.alphaId } })}
+          >
+            Open in Optimizer Lab
+          </Button>
           <SubmitAlphaButton alphaId={d.alphaId} disabled />
           <OpenInBrain url={d.brainUrl} />
           <RecheckButton alphaId={d.alphaId} />
@@ -287,6 +294,13 @@ function Body({ alphaId }: { alphaId: string }) {
         </Button>
         <Button size="sm" variant="secondary" onClick={openInTemplateLab}>
           Open in Template Lab
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void navigate({ to: '/labs/optimizer', search: { alpha: d.alphaId } })}
+        >
+          Open in Optimizer Lab
         </Button>
         <SubmitAlphaButton
           alphaId={d.alphaId}

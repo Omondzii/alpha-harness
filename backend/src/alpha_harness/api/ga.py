@@ -58,7 +58,7 @@ class EvolutionRequest(BaseModel):
     #: ``None`` sizes the population from the simulations.
     population: Literal[50, 100, 200] | None = None
     mutation_rate: float = Field(default=ga.MUTATION_RATE, ge=0.01, le=0.2)
-    #: The focused Tools workflow starts from one Alpha and explores data fields across datasets.
+    #: The Optimizer Lab starts from one Alpha and explores data fields across datasets.
     optimizer: bool = False
     #: Needed to add a task; a preview uses it to size the population.
     simulations: int = Field(default=0, ge=0, le=search.MAX_SIMULATIONS)
@@ -201,7 +201,11 @@ async def _plan(body: EvolutionRequest, state: Any) -> dict[str, Any]:
     seeds.sort(key=ga.seed_score, reverse=True)
     minimum_seeds = 1 if body.optimizer else 2
     if ids and len(seeds) < minimum_seeds:
-        problems.append("Choose at least 2 seeds this market can breed from.")
+        problems.append(
+            "Choose at least 1 seed this market can breed from."
+            if body.optimizer
+            else "Choose at least 2 seeds this market can breed from."
+        )
     if body.optimizer and seeds:
         try:
             operator_count = ga.operator_count(ga.parse(str(seeds[0].get("expression") or "")))

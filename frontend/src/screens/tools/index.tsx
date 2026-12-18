@@ -1,4 +1,4 @@
-/** Tools: a three-part guide to every tool. */
+/** Tools: a guide to every tool. */
 
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRightIcon } from 'lucide-react'
@@ -10,21 +10,17 @@ const ABOUT: Record<(typeof TOOL_TABS)[number]['tab'], string> = {
   'settings-sampler': 'Sweep one Alpha across Simulation Settings to find where it works best.',
   'submission-planner': 'Pick which Alphas to submit, and in what order.',
   'osmosis-allocator': 'Review scope coverage, diversify candidates, and stage Osmosis points.',
-  'alpha-optimizer':
-    'Iterate from one Alpha, exploring expression genes and checking production correlation.',
   'correlation-breaker': 'Re-shape an Alpha that is already in the Production Pool.',
   'decay-sweep': 'Sweep decay while holding an Alpha’s expression and settings fixed.',
   'truncation-sweep': 'Sweep truncation while holding an Alpha’s expression and settings fixed.',
   'focused-simulation': 'Edit one Alpha’s expression and settings, then run a focused simulation.',
 }
 
-/** Each tool's own search params. Both take one and default it to nothing, and a `Link`
- *  cannot infer that through the union of routes. */
+/** Each tool's own search params. A `Link` cannot infer them through the union of routes. */
 const SEARCH = {
   'settings-sampler': { alpha: undefined },
   'submission-planner': { task: undefined },
   'osmosis-allocator': {},
-  'alpha-optimizer': { alpha: undefined },
   'correlation-breaker': { alpha: undefined },
   'decay-sweep': { alpha: undefined },
   'truncation-sweep': { alpha: undefined },

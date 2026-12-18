@@ -25,7 +25,7 @@ export interface EvolutionRequest {
   /** `null`: sized from the simulations. */
   population: number | null
   mutation_rate: number
-  /** One-seed optimization mode, with an eight-operator cap and cross-dataset field mutations. */
+  /** Optimizer Lab mode: one seed, an eight-operator cap and cross-dataset field mutations. */
   optimizer?: boolean
   /** Needed to add a task; a preview uses it to size the population. */
   simulations?: number

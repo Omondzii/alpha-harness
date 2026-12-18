@@ -76,8 +76,13 @@ export function SubmissionPlannerScreen() {
   // Every task by default. Power Pool correlation is account-wide, so planning over all of
   // them can only beat planning over one task's share.
   const selected = useMemo(
-    () => (picked.size ? [...picked] : usable.map((t) => t.id)),
-    [picked, usable],
+    () =>
+      picked.size
+        ? [...picked]
+        : task != null && usable.some((t) => t.id === task)
+          ? [task]
+          : usable.map((t) => t.id),
+    [picked, task, usable],
   )
 
   const plan = useQuery({

@@ -68,6 +68,17 @@ const evolutionLab = createRoute({
     'EvolutionLabScreen',
   ),
 })
+const optimizerLab = createRoute({
+  getParentRoute: () => labs,
+  path: 'optimizer',
+  validateSearch: (search: Record<string, unknown>) => ({
+    alpha: typeof search['alpha'] === 'string' ? search['alpha'] : undefined,
+  }),
+  component: lazyRouteComponent(
+    () => import('@/screens/research-labs/optimizer'),
+    'OptimizerLabScreen',
+  ),
+})
 const powerPoolLab = createRoute({
   getParentRoute: () => labs,
   path: 'power-pool',
@@ -125,16 +136,15 @@ const osmosisAllocator = createRoute({
   ),
 })
 
-const alphaOptimizer = createRoute({
+const alphaOptimizerRedirect = createRoute({
   getParentRoute: () => tools,
   path: 'alpha-optimizer',
   validateSearch: (search: Record<string, unknown>) => ({
     alpha: typeof search['alpha'] === 'string' ? search['alpha'] : undefined,
   }),
-  component: lazyRouteComponent(
-    () => import('@/screens/tools/alpha-optimizer'),
-    'AlphaOptimizerScreen',
-  ),
+  beforeLoad: ({ search }) => {
+    throw redirect({ to: '/labs/optimizer', search: { alpha: search.alpha } })
+  },
 })
 
 const correlationBreaker = createRoute({
@@ -298,13 +308,21 @@ const routeTree = root.addChildren([
   dashboard,
   matrix,
   data,
-  labs.addChildren([labsIndex, searchLab, templateLab, evolutionLab, powerPoolLab, superAlphaLab]),
+  labs.addChildren([
+    labsIndex,
+    searchLab,
+    templateLab,
+    evolutionLab,
+    optimizerLab,
+    powerPoolLab,
+    superAlphaLab,
+  ]),
   tools.addChildren([
     toolsIndex,
     settingsSampler,
     submissionPlanner,
     osmosisAllocator,
-    alphaOptimizer,
+    alphaOptimizerRedirect,
     correlationBreaker,
     decaySweep,
     truncationSweep,

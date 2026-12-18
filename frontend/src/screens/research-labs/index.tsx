@@ -1,4 +1,4 @@
-/** Research Labs: a five-part guide to every lab. */
+/** Research Labs: a guide to every lab. */
 
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRightIcon, type LucideIcon } from 'lucide-react'
@@ -10,6 +10,7 @@ const ABOUT: Record<(typeof LAB_TABS)[number]['tab'], string> = {
   search: 'Writes one- and two-operator Alphas from the datasets you pick, steering to Sharpe.',
   template: 'Searches a template you type, with $variables for fields, values and operators.',
   evolution: 'Breeds new Alphas from seeds you pick, holding the last two years back as a test.',
+  optimizer: 'Improves one Alpha, then checks candidate readiness before submission planning.',
   'power-pool': 'An LLM writes Power Pool Alphas for the datasets you pick.',
   'super-alpha': "Combines your submitted Alphas into SuperAlphas that pass BRAIN's checks.",
 }

@@ -11,6 +11,7 @@ import itertools
 import json
 import math
 import re
+import time
 from typing import Annotated, Any, Literal
 
 import structlog
@@ -320,6 +321,42 @@ async def _datasets_used(state: Any, expression: str | None, candidates: list[st
         and str(row["field_id"]) in fields
     }
     return sorted(found)
+
+
+async def _datasets_used_by_pair(
+    state: Any,
+    pairs: set[tuple[str, tuple[str, ...]]],
+) -> dict[tuple[str, tuple[str, ...]], list[str]]:
+    """Resolve many expression/dataset pairs with one catalog read."""
+    candidates = sorted({dataset for _, datasets in pairs for dataset in datasets})
+    if not candidates:
+        return {pair: [] for pair in pairs}
+    placeholders = ", ".join("?" for _ in candidates)
+    rows = await state.catalog.query(
+        f"SELECT DISTINCT field_id, dataset_id FROM data_field "  # noqa: S608
+        f"WHERE dataset_id IN ({placeholders})",
+        candidates,
+    )
+    field_datasets: dict[str, set[str]] = {}
+    for row in rows:
+        dataset_id = row.get("dataset_id")
+        field_id = row.get("field_id")
+        if dataset_id is not None and field_id is not None:
+            field_datasets.setdefault(str(field_id), set()).add(str(dataset_id))
+
+    out: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    for expression, datasets in pairs:
+        fields = set(re.findall(r"[A-Za-z0-9_]+", expression))
+        allowed = set(datasets)
+        out[(expression, datasets)] = sorted(
+            {
+                dataset
+                for field in fields
+                for dataset in field_datasets.get(field, set())
+                if dataset in allowed
+            }
+        )
+    return out
 
 
 async def _progress(state: Any, ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -976,6 +1013,9 @@ class TaskAlpha(RankedAlpha):
 
 #: Ids per ``IN`` list, under SQLite's cap on bound variables.
 TRIAL_CHUNK = 900
+SUBMITTABLE_CACHE_SECONDS = 30.0
+_submittable_cache: tuple[float, list[TaskAlpha]] | None = None
+_submittable_lock = asyncio.Lock()
 
 #: (Trial id, its Alpha) -> refused when it was simulated. A finished trial's own checks never
 #: change, and judging every one again on each refresh decoded tens of thousands of check
@@ -1006,15 +1046,17 @@ async def _not_refused(session: Any, ids: list[tuple[int, str | None]]) -> list[
     return [i for i, alpha_id in ids if not _REFUSED.get((i, alpha_id), False)]
 
 
-@router.get("/submittable")
-async def submittable_alphas(state: State) -> list[TaskAlpha]:
+async def _submittable_alphas_uncached(state: State) -> list[TaskAlpha]:
     """Every Alpha from every task that nothing BRAIN reports refuses: each check PASS, WARNING
     or PENDING, apart from the ones that never gate (``vault.yields.IGNORED_CHECKS``).
 
     Judged on the vault's checks where it has them, as a task's own list is. Each Alpha once,
     from the task that found it first.
     """
+    started = time.perf_counter()
+    stages: dict[str, float] = {}
     tasks = {row.id: row for row in await _rows(state)}
+    stages["rows"] = time.perf_counter() - started
     async with state.db.session() as session:
         ids = list(
             (
@@ -1036,15 +1078,32 @@ async def submittable_alphas(state: State) -> list[TaskAlpha]:
         trials: list[Trial] = []
         for chunk in itertools.batched(kept, TRIAL_CHUNK, strict=False):
             trials += (await session.scalars(select(Trial).where(Trial.id.in_(chunk)))).all()
+    stages["trials"] = time.perf_counter() - started - stages["rows"]
     trials.sort(key=lambda t: (t.study_id, t.number))
     stored = await state.alphas.by_ids(list({str(t.alpha_id) for t in trials}))
+    stages["vault"] = time.perf_counter() - started - stages["rows"] - stages["trials"]
     current = {a: checks_of(r.get("checks")) for a, r in stored.items() if r.get("checks")}
+    prod_started = time.perf_counter()
     prod = await _prod_correlations(state, list(stored), current)
+    stages["prod"] = time.perf_counter() - prod_started
     by_trial = {t.id: t.study_id for t in trials}
-    dataset_cache: dict[tuple[str, tuple[str, ...]], list[str]] = {}
-    out: list[TaskAlpha] = []
+    ranked_rows = ranked(trials, current)
     seen: set[str] = set()
-    for r in ranked(trials, current):
+    pairs: set[tuple[str, tuple[str, ...]]] = set()
+    for r in ranked_rows:
+        if not r["submittable"]:
+            continue
+        alpha_id = str(r["alphaId"])
+        if alpha_id in seen:
+            continue
+        task = tasks[by_trial[r["trialId"]]]
+        candidates = tuple(sorted(set((task.sampler_params or {}).get("datasetIds") or [])))
+        pairs.add((str(r.get("expression") or ""), candidates))
+        seen.add(alpha_id)
+    dataset_cache = await _datasets_used_by_pair(state, pairs)
+    out: list[TaskAlpha] = []
+    seen = set()
+    for r in ranked_rows:
         alpha_id = str(r["alphaId"])
         if not r["submittable"] or alpha_id in seen:
             continue
@@ -1054,10 +1113,6 @@ async def submittable_alphas(state: State) -> list[TaskAlpha]:
         expression = r.get("expression")
         candidates = tuple(sorted(set((task.sampler_params or {}).get("datasetIds") or [])))
         dataset_key = (str(expression or ""), candidates)
-        if dataset_key not in dataset_cache:
-            dataset_cache[dataset_key] = await _datasets_used(
-                state, expression, list(candidates)
-            )
         out.append(
             TaskAlpha.model_validate(
                 r
@@ -1077,4 +1132,30 @@ async def submittable_alphas(state: State) -> list[TaskAlpha]:
                 }
             )
         )
+    stages["ranking_datasets"] = time.perf_counter() - started - sum(
+        value for name, value in stages.items() if name != "ranking_datasets"
+    )
+    log.info("submittable.stage", duration=time.perf_counter() - started, stages=stages, rows=len(out))
     return out
+
+
+@router.get("/submittable")
+async def submittable_alphas(state: State) -> list[TaskAlpha]:
+    global _submittable_cache
+    now = time.monotonic()
+    if _submittable_cache is not None:
+        expires_at, rows = _submittable_cache
+        if now < expires_at:
+            log.info("submittable.cache_hit", rows=len(rows))
+            return rows
+
+    async with _submittable_lock:
+        now = time.monotonic()
+        if _submittable_cache is not None:
+            expires_at, rows = _submittable_cache
+            if now < expires_at:
+                log.info("submittable.cache_hit", rows=len(rows))
+                return rows
+        rows = await _submittable_alphas_uncached(state)
+        _submittable_cache = (time.monotonic() + SUBMITTABLE_CACHE_SECONDS, rows)
+        return rows

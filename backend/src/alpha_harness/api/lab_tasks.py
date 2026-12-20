@@ -12,6 +12,7 @@ import json
 import math
 import re
 import time
+import time
 from typing import Annotated, Any, Literal
 
 import structlog
@@ -157,7 +158,18 @@ class LabTask(Out):
 
 class LabTasks(Out):
     slots: int
+    total: int
     tasks: list[LabTask]
+
+
+class TaskSummary(Out):
+    slots: int
+    running_cores: int
+    assigned_cores: int
+    simulations_assigned: int
+    simulated: int
+    waiting: int
+    fresh: int
 
 
 class TaskRemoved(Out):
@@ -294,6 +306,25 @@ async def _rows(state: Any) -> list[Study]:
                 )
             ).all()
         )
+
+
+async def _task_page(state: Any, limit: int, offset: int) -> tuple[int, list[Study]]:
+    async with state.db.session() as session:
+        total = await session.scalar(
+            select(func.count()).select_from(Study).where(Study.sampler.in_(TASK_SAMPLERS))
+        )
+        rows = list(
+            (
+                await session.scalars(
+                    select(Study)
+                    .where(Study.sampler.in_(TASK_SAMPLERS))
+                    .order_by(Study.id.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
+        )
+    return int(total or 0), rows
 
 
 async def _one(state: Any, task_id: int) -> Study:
@@ -511,12 +542,86 @@ async def _payload(state: Any, task_id: int) -> LabTask:
     return _task(row, (await _progress(state, [row.id]))[row.id])
 
 
+_task_summary_cache: tuple[float, TaskSummary] | None = None
+_task_summary_lock = asyncio.Lock()
+_task_page_cache: dict[tuple[int, int], tuple[float, LabTasks]] = {}
+_task_page_lock = asyncio.Lock()
+TASK_PAGE_CACHE_SECONDS = 2.0
+
+
+@router.get("/summary")
+async def task_summary(state: State) -> TaskSummary:
+    global _task_summary_cache
+    now = time.monotonic()
+    if _task_summary_cache is not None:
+        expires_at, summary = _task_summary_cache
+        if now < expires_at:
+            return summary
+
+    async with _task_summary_lock:
+        now = time.monotonic()
+        if _task_summary_cache is not None:
+            expires_at, summary = _task_summary_cache
+            if now < expires_at:
+                return summary
+
+        rows = await _rows(state)
+        open_rows = [row for row in rows if row.status not in (StudyStatus.COMPLETE, StudyStatus.FAILED)]
+        progress = await _progress(state, [row.id for row in open_rows])
+        simulated = 0
+        simulations_assigned = 0
+        for row in open_rows:
+            progress_row = progress[row.id]
+            states = progress_row["states"]
+            told = states.get(TrialState.COMPLETE, 0) + states.get(TrialState.FAIL, 0)
+            simulations_assigned += row.max_trials
+            simulated += told - progress_row["free"] - progress_row["fullRuns"]
+
+        summary = TaskSummary(
+            slots=state.engine.slots,
+            running_cores=sum(scheduler.cores_of(row) for row in open_rows if row.status == StudyStatus.RUNNING),
+            assigned_cores=sum(scheduler.cores_of(row) for row in open_rows),
+            simulations_assigned=simulations_assigned,
+            simulated=simulated,
+            waiting=sum(row.status == StudyStatus.QUEUED for row in open_rows),
+            fresh=sum(row.status == StudyStatus.IDLE for row in rows),
+        )
+        _task_summary_cache = (time.monotonic() + 30.0, summary)
+        return summary
+
+
 @router.get("")
-async def list_tasks(state: State) -> LabTasks:
-    """Every task, newest first, and the slots they share."""
-    rows = await _rows(state)
-    progress = await _progress(state, [r.id for r in rows])
-    return LabTasks(slots=state.engine.slots, tasks=[_task(r, progress[r.id]) for r in rows])
+async def list_tasks(
+    state: State,
+    limit: Annotated[int, Query(ge=1, le=50)] = 30,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> LabTasks:
+    """A newest-first task batch and the slots the tasks share."""
+    key = (limit, offset)
+    now = time.monotonic()
+    cached = _task_page_cache.get(key)
+    if cached is not None:
+        expires_at, page = cached
+        if now < expires_at:
+            return page
+
+    async with _task_page_lock:
+        now = time.monotonic()
+        cached = _task_page_cache.get(key)
+        if cached is not None:
+            expires_at, page = cached
+            if now < expires_at:
+                return page
+
+        total, rows = await _task_page(state, limit, offset)
+        progress = await _progress(state, [r.id for r in rows])
+        page = LabTasks(
+            slots=state.engine.slots,
+            total=total,
+            tasks=[_task(r, progress[r.id]) for r in rows],
+        )
+        _task_page_cache[key] = (time.monotonic() + TASK_PAGE_CACHE_SECONDS, page)
+        return page
 
 
 async def _queue(state: Any, ids: list[int]) -> None:
@@ -698,6 +803,28 @@ async def stop_prod_correlation(state: State) -> None:
 async def power_pool_correlation_for(body: AlphaIds, state: State) -> PowerPoolCorrelation:
     """The same measurement over an explicit set of Alphas, for the panes that span tasks."""
     return await _power_pool(state, body.alpha_ids)
+
+
+@router.get("/position/{task_id}")
+async def task_position(
+    task_id: int,
+    state: State,
+    limit: Annotated[int, Query(ge=1, le=50)] = 30,
+) -> dict[str, int]:
+    """The newest-first page offset containing one task."""
+    async with state.db.session() as session:
+        newer = await session.scalar(
+            select(func.count())
+            .select_from(Study)
+            .where(Study.sampler.in_(TASK_SAMPLERS), Study.id > task_id)
+        )
+    return {"offset": (int(newer or 0) // limit) * limit}
+
+
+@router.get("/{task_id}")
+async def get_task(task_id: int, state: State) -> LabTask:
+    """Read one task directly, outside the paginated list."""
+    return await _payload(state, task_id)
 
 
 @router.post("/{task_id}/run")

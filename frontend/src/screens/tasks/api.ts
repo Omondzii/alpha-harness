@@ -21,11 +21,27 @@ export type TaskAlpha = Omit<Schemas['TaskAlpha'], 'settings'> & {
 
 export type PowerPoolCorrelation = Schemas['PowerPoolCorrelation']
 export type PowerPoolRow = Schemas['PowerPoolRow']
+export type LabTaskPage = LabTasks & { total: number }
+export type TaskSummary = {
+  slots: number
+  runningCores: number
+  assignedCores: number
+  simulationsAssigned: number
+  simulated: number
+  waiting: number
+  fresh: number
+}
 
 const B = '/api/lab-tasks'
 
 export const labTasks = {
-  list: () => http.get<LabTasks>(B),
+  list: () => http.get<LabTaskPage>(`${B}?limit=30&offset=0`),
+  page: (limit = 30, offset = 0) =>
+    http.get<LabTaskPage>(`${B}${qs({ limit, offset })}`),
+  get: (id: number) => http.get<LabTask>(`${B}/${id}`),
+  position: (id: number, limit = 30) =>
+    http.get<{ offset: number }>(`${B}/position/${id}${qs({ limit })}`),
+  summary: () => http.get<TaskSummary>(`${B}/summary`),
   /** Spends simulation quota. */
   runAll: () => http.post<LabTasks>(`${B}/run-all`),
   /** Spends simulation quota. Also resumes a paused task. */

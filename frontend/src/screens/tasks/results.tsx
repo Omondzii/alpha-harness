@@ -9,7 +9,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { DASH, fmt } from '@/lib/format'
 import { useRefetchOn } from '@/lib/ws'
@@ -18,6 +18,7 @@ import { DetailSheet } from '@/screens/pool/detail'
 import { AstInspector } from '@/screens/pool/shared'
 import { AlphaPane } from '@/screens/tasks/alpha-pane'
 import { labTasks, type RankedAlpha } from '@/screens/tasks/api'
+import { useLastTaskId } from '@/screens/tasks'
 import {
   ALPHA_ID,
   compareAlphas,
@@ -189,8 +190,15 @@ export function TaskResultsScreen() {
   const [alphaId, setAlphaId] = useState<string | null>(null)
   const [regionFilter, setRegionFilter] = useState<string | null>(null)
 
-  const tasks = useQuery({ queryKey: ['lab-tasks'], queryFn: labTasks.list })
-  const task = tasks.data?.tasks.find((t) => t.id === id)
+  const taskQuery = useQuery({
+    queryKey: ['lab-task', id],
+    queryFn: () => labTasks.get(id),
+    enabled: Number.isFinite(id),
+  })
+  const task = taskQuery.data
+  useEffect(() => {
+    if (Number.isFinite(id)) useLastTaskId.setState({ taskId: id })
+  }, [id])
   const datasetScope =
     task?.region && task.delay != null && task.universe
       ? {
@@ -286,7 +294,10 @@ export function TaskResultsScreen() {
         actions={
           <Button
             variant="ghost"
-            onClick={() => navigate({ to: '/tasks', search: { taskId: id } })}
+            onClick={() => {
+              useLastTaskId.setState({ taskId: id })
+              void navigate({ to: '/tasks', search: { taskId: id } })
+            }}
           >
             <ArrowLeftIcon />
             Back to Tasks

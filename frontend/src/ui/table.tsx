@@ -5,7 +5,7 @@
 
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDownIcon, ArrowUpIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
-import { type ReactNode, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { DASH, fmt } from '@/lib/format'
 import { Button, Empty, ErrorNotice, Skeleton } from './kit'
@@ -29,6 +29,7 @@ export function DataTable<T>({
   rows,
   columns,
   rowKey,
+  scrollToKey,
   onRowClick,
   rowClass,
   sort,
@@ -45,6 +46,7 @@ export function DataTable<T>({
   rows: T[]
   columns: Column<T>[]
   rowKey: (row: T) => string
+  scrollToKey?: string | null
   /** The event comes too, so a table can treat a modified click as its own action. */
   onRowClick?: (row: T, event: React.MouseEvent | React.KeyboardEvent) => void
   /** Extra classes for one row, so a table can mark rows that mean something. */
@@ -70,6 +72,11 @@ export function DataTable<T>({
     estimateSize: () => rowHeight,
     overscan: 12,
   })
+  useEffect(() => {
+    if (scrollToKey == null) return
+    const index = rows.findIndex((row) => rowKey(row) === scrollToKey)
+    if (index >= 0) virtual.scrollToIndex(index, { align: 'center' })
+  }, [scrollToKey, rows, rowKey, virtual])
   const selectable = selected !== undefined && onSelect !== undefined
   const template = [
     selectable ? '36px' : null,

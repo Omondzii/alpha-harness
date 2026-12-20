@@ -61,7 +61,7 @@ import {
   TEXT_TONE,
 } from '@/ui/kit'
 import { Confirm, Dialog, Menu, Tooltip } from '@/ui/overlay'
-import { type Column, DataTable } from '@/ui/table'
+import { type Column, DataTable, Pager } from '@/ui/table'
 
 /** Matches `labs.params.SETTINGS_SAMPLER`. */
 const SETTINGS_SAMPLER = 'settings-sampler'
@@ -368,13 +368,26 @@ type Act = { action: 'runAll' } | { action: 'run' | 'pause' | 'stop' | 'remove';
 export function TasksScreen() {
   const queryClient = useQueryClient()
   const search = useSearch({ from: '/tasks' })
+  const lastTaskId = useLastTaskId((state) => state.taskId)
   const setLastTaskId = useLastTaskId((state) => state.setTaskId)
-  const list = useQuery({ queryKey: ['lab-tasks'], queryFn: labTasks.list })
+  const taskLimit = 30
+  const [taskOffset, setTaskOffset] = useState(0)
+  const list = useQuery({
+    queryKey: ['lab-tasks', taskOffset, taskLimit],
+    queryFn: () => labTasks.page(taskLimit, taskOffset),
+  })
+  const summary = useQuery({
+    queryKey: ['lab-task-summary'],
+    queryFn: labTasks.summary,
+    staleTime: 30_000,
+  })
   useRefetchOn('studies', ['lab-tasks'], 2_000)
+  useRefetchOn('studies', ['lab-task-summary'], 2_000)
   useRefetchOn('simulations', ['lab-tasks'], 5_000)
-  const [selectedId, setSelectedId] = useState<number | null>(
-    (search as { taskId?: number }).taskId ?? null,
-  )
+  useRefetchOn('simulations', ['lab-task-summary'], 5_000)
+  const urlTaskId = (search as { taskId?: number }).taskId
+  const restoredTaskId = lastTaskId ?? urlTaskId ?? null
+  const [selectedId, setSelectedId] = useState<number | null>(restoredTaskId)
   const [editing, setEditing] = useState<LabTask | null>(null)
   const [renaming, setRenaming] = useState<LabTask | null>(null)
   const [confirming, setConfirming] = useState<Act | null>(null)
@@ -383,20 +396,31 @@ export function TasksScreen() {
   const stashedIds = useStashedTasks((state) => state.ids)
   const setStashed = useStashedTasks((state) => state.setStashed)
 
+  useEffect(() => {
+    if (restoredTaskId == null) return
+    let active = true
+    setSelectedId(restoredTaskId)
+    void labTasks.position(restoredTaskId, taskLimit).then(({ offset }) => {
+      if (active) setTaskOffset(offset)
+    }).catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [restoredTaskId, taskLimit])
+
   // Nothing picked yet: open on what is running, then stay there. Re-deriving this every render
   // would move the pane out from under the reader the moment that task finished.
   // If nothing is running, open the first task by default.
   const running = list.data?.tasks.find((t) => t.status === 'RUNNING')?.id ?? null
   const firstTask = list.data?.tasks[0]?.id ?? null
   useEffect(() => {
+    if (restoredTaskId != null) return
     if (running != null) setSelectedId((id) => id ?? running)
     else if (firstTask != null) setSelectedId((id) => id ?? firstTask)
-  }, [running, firstTask])
+  }, [running, firstTask, restoredTaskId])
 
-  // Save the selected task ID to the store when it changes
-  useEffect(() => {
-    if (selectedId != null) setLastTaskId(selectedId)
-  }, [selectedId, setLastTaskId])
+  // Row selection and Full Results are persisted synchronously in their handlers.
+  // This effect only handles the running/first-task fallback above.
 
   const act = useMutation({
     meta: { inline: true },
@@ -406,7 +430,13 @@ export function TasksScreen() {
     },
     onSuccess: () => {
       setConfirming(null)
-      for (const key of [['lab-tasks'], ['bar'], ['today'], ['simulations']])
+      for (const key of [
+        ['lab-tasks'],
+        ['lab-task-summary'],
+        ['bar'],
+        ['today'],
+        ['simulations'],
+      ])
         void queryClient.invalidateQueries({ queryKey: key })
     },
   })
@@ -418,17 +448,11 @@ export function TasksScreen() {
   }
 
   const all = list.data?.tasks ?? []
-  const slots = list.data?.slots ?? 8
-  const open = all.filter((t) => t.status !== 'COMPLETE' && t.status !== 'FAILED')
-  const total = (tasks: LabTask[], pick: (t: LabTask) => number) =>
-    tasks.reduce((n, t) => n + pick(t), 0)
-  const runningCores = total(
-    open.filter((t) => t.status === 'RUNNING'),
-    (t) => t.cores,
-  )
-  const assignedCores = total(open, (t) => t.cores)
-  const waiting = all.filter((t) => t.status === 'QUEUED').length
-  const fresh = all.filter((t) => t.status === 'IDLE').length
+  const slots = summary.data?.slots ?? list.data?.slots ?? 8
+  const runningCores = summary.data?.runningCores ?? 0
+  const assignedCores = summary.data?.assignedCores ?? 0
+  const waiting = summary.data?.waiting ?? 0
+  const fresh = summary.data?.fresh ?? 0
   const visibleTasks = view === 'stashed' ? all.filter((t) => stashedIds.includes(t.id)) : all
   const selected = visibleTasks.find((t) => t.id === selectedId) ?? null
   const copy = confirming ? confirmCopy(confirming, fresh) : null
@@ -620,24 +644,24 @@ export function TasksScreen() {
         <Metric
           boxed
           label="Running Cores"
-          value={list.isPending ? DASH : `${fmt.int(runningCores)} / ${fmt.int(slots)}`}
+          value={summary.isPending ? DASH : `${fmt.int(runningCores)} / ${fmt.int(slots)}`}
         />
         <Metric
           boxed
           label="Cores Assigned"
-          value={list.isPending ? DASH : fmt.int(assignedCores)}
+          value={summary.isPending ? DASH : fmt.int(assignedCores)}
           tone={assignedCores > slots ? 'warn' : 'neutral'}
           hint={waiting > 0 ? `${fmt.int(waiting)} waiting` : undefined}
         />
         <Metric
           boxed
           label="Simulations Assigned"
-          value={list.isPending ? DASH : fmt.int(total(open, (t) => t.target))}
+          value={summary.isPending ? DASH : fmt.int(summary.data?.simulationsAssigned ?? 0)}
         />
         <Metric
           boxed
           label="Simulated"
-          value={list.isPending ? DASH : fmt.int(total(open, (t) => t.simulated))}
+          value={summary.isPending ? DASH : fmt.int(summary.data?.simulated ?? 0)}
         />
       </div>
       {list.isError && all.length > 0 && (
@@ -685,20 +709,36 @@ export function TasksScreen() {
             Use the brain icon beside a task to stash it here.
           </Empty>
         ) : (
-          <DataTable
-            label={view === 'stashed' ? 'Stashed tasks' : 'Tasks'}
-            rows={visibleTasks}
-            columns={columns}
-            rowKey={(t) => String(t.id)}
-            onRowClick={(t) => setSelectedId(t.id)}
-            // Held through hover, which otherwise repaints the row as if nothing were picked.
-            rowClass={(t) =>
-              t.id === selectedId ? 'bg-primary-subtle hover:bg-primary-subtle' : undefined
-            }
-            loading={list.isPending}
-            error={list.error}
-            maxHeight="30vh"
-          />
+          <>
+            <DataTable
+              label={view === 'stashed' ? 'Stashed tasks' : 'Tasks'}
+              rows={visibleTasks}
+              columns={columns}
+              rowKey={(t) => String(t.id)}
+              scrollToKey={selectedId == null ? null : String(selectedId)}
+              onRowClick={(t) => {
+                setSelectedId(t.id)
+                setLastTaskId(t.id)
+              }}
+              // Held through hover, which otherwise repaints the row as if nothing were picked.
+              rowClass={(t) =>
+                t.id === selectedId ? 'bg-primary-subtle hover:bg-primary-subtle' : undefined
+              }
+              loading={list.isPending}
+              error={list.error}
+              maxHeight="30vh"
+            />
+            {view === 'tasks' && (
+              <div className="border-t border-hairline px-3 py-2">
+                <Pager
+                  total={list.data?.total ?? 0}
+                  offset={taskOffset}
+                  limit={taskLimit}
+                  onChange={setTaskOffset}
+                />
+              </div>
+            )}
+          </>
         )}
       </Panel>
       {view !== 'submittable' && selected && (
@@ -1080,6 +1120,7 @@ function TaskDetail({
           <Button
             size="sm"
             variant="secondary"
+            onClick={() => useLastTaskId.setState({ taskId: task.id })}
             render={<Link to="/tasks/$taskId" params={{ taskId: String(task.id) }} />}
           >
             <ExternalLinkIcon />

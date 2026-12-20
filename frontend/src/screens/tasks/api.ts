@@ -21,7 +21,7 @@ export type TaskAlpha = Omit<Schemas['TaskAlpha'], 'settings'> & {
 
 export type PowerPoolCorrelation = Schemas['PowerPoolCorrelation']
 export type PowerPoolRow = Schemas['PowerPoolRow']
-export type LabTaskPage = LabTasks & { total: number }
+export type LabTaskPage = LabTasks & { total: number; offset: number }
 export type TaskSummary = {
   slots: number
   runningCores: number

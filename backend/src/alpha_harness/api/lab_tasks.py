@@ -159,6 +159,7 @@ class LabTask(Out):
 class LabTasks(Out):
     slots: int
     total: int
+    offset: int
     tasks: list[LabTask]
 
 
@@ -618,6 +619,7 @@ async def list_tasks(
         page = LabTasks(
             slots=state.engine.slots,
             total=total,
+            offset=offset,
             tasks=[_task(r, progress[r.id]) for r in rows],
         )
         _task_page_cache[key] = (time.monotonic() + TASK_PAGE_CACHE_SECONDS, page)

@@ -367,11 +367,13 @@ type Act = { action: 'runAll' } | { action: 'run' | 'pause' | 'stop' | 'remove';
 
 export function TasksScreen() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const search = useSearch({ from: '/tasks' })
   const lastTaskId = useLastTaskId((state) => state.taskId)
   const setLastTaskId = useLastTaskId((state) => state.setTaskId)
   const taskLimit = 30
   const [taskOffset, setTaskOffset] = useState(0)
+  const [pageDefaultPending, setPageDefaultPending] = useState(false)
   const list = useQuery({
     queryKey: ['lab-tasks', taskOffset, taskLimit],
     queryFn: () => labTasks.page(taskLimit, taskOffset),
@@ -397,6 +399,8 @@ export function TasksScreen() {
   const setStashed = useStashedTasks((state) => state.setStashed)
 
   useEffect(() => {
+    if (pageDefaultPending) return
+    if (list.data?.offset !== taskOffset) return
     if (restoredTaskId == null) return
     let active = true
     setSelectedId(restoredTaskId)
@@ -406,18 +410,28 @@ export function TasksScreen() {
     return () => {
       active = false
     }
-  }, [restoredTaskId, taskLimit])
+  }, [restoredTaskId, taskLimit, pageDefaultPending, taskOffset, list.data?.offset])
 
-  // Nothing picked yet: open on what is running, then stay there. Re-deriving this every render
-  // would move the pane out from under the reader the moment that task finished.
-  // If nothing is running, open the first task by default.
-  const running = list.data?.tasks.find((t) => t.status === 'RUNNING')?.id ?? null
+  // With no restored or activated task, open the first task on the current batch.
   const firstTask = list.data?.tasks[0]?.id ?? null
   useEffect(() => {
+    if (list.data?.offset !== taskOffset) return
+    if (pageDefaultPending) {
+      if (list.isFetching || list.data == null || list.data.offset !== taskOffset) return
+      const firstPageTask = list.data.tasks[0]
+      if (firstPageTask != null) {
+        setSelectedId(firstPageTask.id)
+        setLastTaskId(firstPageTask.id)
+      }
+      setPageDefaultPending(false)
+      return
+    }
     if (restoredTaskId != null) return
-    if (running != null) setSelectedId((id) => id ?? running)
-    else if (firstTask != null) setSelectedId((id) => id ?? firstTask)
-  }, [running, firstTask, restoredTaskId])
+    if (firstTask != null) {
+      setSelectedId((id) => id ?? firstTask)
+      setLastTaskId(firstTask)
+    }
+  }, [firstTask, restoredTaskId, pageDefaultPending, list.data, list.isFetching, taskOffset, setLastTaskId])
 
   // Row selection and Full Results are persisted synchronously in their handlers.
   // This effect only handles the running/first-task fallback above.
@@ -734,7 +748,13 @@ export function TasksScreen() {
                   total={list.data?.total ?? 0}
                   offset={taskOffset}
                   limit={taskLimit}
-                  onChange={setTaskOffset}
+                  onChange={(offset) => {
+                    setLastTaskId(null)
+                    setSelectedId(null)
+                    setPageDefaultPending(true)
+                    setTaskOffset(offset)
+                    void navigate({ to: '/tasks', search: { taskId: undefined }, replace: true })
+                  }}
                 />
               </div>
             )}
